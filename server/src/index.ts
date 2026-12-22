@@ -10,15 +10,16 @@ import { ProfileStore } from './profiles.js';
 import { attachConcordWsProxy, createConcordHttpProxy, safeTokenEquals } from './proxy.js';
 import { SettingsStore } from './settings.js';
 import { runNetCheck } from './tools.js';
+import { CoreUpdater } from './updater.js';
 
 function loadAppVersion(): string {
   try {
     const dir = path.dirname(fileURLToPath(import.meta.url));
     const pkgPath = path.resolve(dir, '../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-    return pkg.version || '0.1.2';
+    return pkg.version || '0.1.3';
   } catch {
-    return '0.1.2';
+    return '0.1.3';
   }
 }
 
@@ -32,7 +33,8 @@ async function main() {
   await concord.init();
 
   const profiles = new ProfileStore(cfg, concord);
-  const settingsStore = new SettingsStore(cfg, profiles);
+  const updater = new CoreUpdater(cfg, concord);
+  const settingsStore = new SettingsStore(cfg, profiles, updater);
 
   if (cfg.autoStart && concord.getStatus().binaryAvailable) {
     await concord.start();
@@ -109,6 +111,7 @@ async function main() {
 
   app.get('/api/system/status', (_req, res) => {
     const activeProfile = profiles.getActive();
+    const updateState = updater.getState();
     res.json({
       ...concord.getStatus(),
       activeProfileId: activeProfile?.id ?? null,
@@ -122,6 +125,9 @@ async function main() {
       authRequired: Boolean(cfg.webAuthToken),
       appVersion: APP_VERSION,
       capabilities: detectEnvironmentCapabilities(),
+      coreUpdateAvailable: updateState.updateAvailable,
+      latestCoreTag: updateState.latestRelease?.tag ?? null,
+      coreUpdatePhase: updateState.phase,
     });
   });
 
@@ -160,6 +166,50 @@ async function main() {
     }
     const result = await concord.validateConfig(content);
     res.json(result);
+  });
+
+  // Core Update System (check upstream, download/verify/hot-swap, rollback)
+  app.get('/api/core/update/status', (_req, res) => {
+    res.json(updater.getState());
+  });
+
+  app.post('/api/core/update/check', async (_req, res) => {
+    try {
+      const state = await updater.checkForUpdates();
+      settingsStore.recordCoreCheck(state.lastCheckedAt || new Date().toISOString());
+      res.json(state);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : String(err),
+        state: updater.getState(),
+      });
+    }
+  });
+
+  app.post('/api/core/update/apply', (req, res) => {
+    try {
+      const tag = typeof req.body?.tag === 'string' ? req.body.tag : undefined;
+      const state = updater.startUpdateAsync(tag);
+      res.status(202).json(state);
+    } catch (err) {
+      res.status(409).json({
+        error: err instanceof Error ? err.message : String(err),
+        state: updater.getState(),
+      });
+    }
+  });
+
+  app.post('/api/core/update/rollback', async (req, res) => {
+    try {
+      const target = req.body?.target === 'bundled' ? 'bundled' : 'backup';
+      const state = await updater.rollback(target);
+      res.json(state);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : String(err),
+        state: updater.getState(),
+      });
+    }
   });
 
   // Profile & Subscription Management

@@ -229,7 +229,7 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
             <div className="min-w-0">
               <h3 className="text-base font-semibold truncate">配置扩展 · {profile.name}</h3>
               <p className="text-[11px] text-[var(--md-text-muted)]">
-                以覆写方式追加规则、合并 YAML 或运行脚本；同步远程订阅时自动保留并重新生效
+                通过规则、YAML 合并或 JS 脚本覆写配置；同步远程订阅时会保留并重新应用
               </p>
             </div>
           </div>
@@ -433,7 +433,7 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
                   <div className="h-full min-h-[120px] rounded-2xl border border-dashed border-[var(--md-outline)] flex flex-col items-center justify-center text-xs text-[var(--md-text-muted)] gap-1">
                     <span>暂无自定义覆写规则</span>
                     <span className="text-[11px] opacity-80">
-                      在上方输入规则类型与策略即可快速添加，支持拖拽式上下排序
+                      在上方选择规则类型与目标策略即可添加，可通过右侧按钮调整顺序
                     </span>
                   </div>
                 ) : (

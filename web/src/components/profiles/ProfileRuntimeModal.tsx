@@ -88,7 +88,7 @@ export const ProfileRuntimeModal: React.FC<ProfileRuntimeModalProps> = ({
                 )}
               </div>
               <p className="text-[11px] text-[var(--md-text-muted)]">
-                合并扩展覆写与 Concord 托管控制器参数后的最终生效 YAML · {lineCount} 行 · {formatBytes(byteSize)}
+                合并扩展覆写与托管控制器参数后的最终 YAML · {lineCount} 行 · {formatBytes(byteSize)}
               </p>
             </div>
           </div>
@@ -143,7 +143,7 @@ export const ProfileRuntimeModal: React.FC<ProfileRuntimeModalProps> = ({
         )}
 
         <div className="text-[11px] rounded-2xl px-3.5 py-2 bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-[var(--md-text-muted)]">
-          Docker 提示：<code className="font-mono">external-controller</code> 与 <code className="font-mono">secret</code> 由容器环境变量托管注入；如需持久化修改 <code className="font-mono">mixed-port</code>、<code className="font-mono">allow-lan</code>、<code className="font-mono">dns</code> 或 <code className="font-mono">tun</code>，建议写入该配置的「扩展 → YAML 覆写」。
+          Docker 提示：<code className="font-mono">external-controller</code> 与 <code className="font-mono">secret</code> 由容器环境变量注入；如需持久修改 <code className="font-mono">mixed-port</code>、<code className="font-mono">allow-lan</code>、<code className="font-mono">dns</code> 或 <code className="font-mono">tun</code>，建议写入该配置的「扩展 → YAML 覆写」。
         </div>
 
         <textarea

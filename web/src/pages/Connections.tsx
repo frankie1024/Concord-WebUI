@@ -133,7 +133,7 @@ export const ConnectionsPage: React.FC = () => {
       <div className="md-card p-10 text-center space-y-3">
         <WifiOff className="w-10 h-10 mx-auto text-[var(--md-text-muted)]" />
         <h2 className="text-base font-semibold">未连接到 Concord 内核</h2>
-        <p className="text-xs text-[var(--md-text-muted)]">连接后将实时推送活跃流量与连接元数据。</p>
+        <p className="text-xs text-[var(--md-text-muted)]">连接内核后将实时显示活跃连接与流量。</p>
       </div>
     );
   }

@@ -28,6 +28,63 @@ export interface ServerSettings {
   autoUpdateProfiles: boolean;
   autoUpdateIntervalHours: number;
   lastAutoUpdateAt: string | null;
+  autoUpdateCore: boolean;
+  autoUpdateCoreIntervalHours: number;
+  lastCoreCheckAt: string | null;
+  lastCoreUpdateAt: string | null;
+  coreUpdateUseProxy: boolean;
+  githubProxyUrl: string;
+}
+
+export type CoreUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'testing'
+  | 'installing'
+  | 'restarting'
+  | 'rolling_back'
+  | 'success'
+  | 'error';
+
+export interface CoreReleaseInfo {
+  tag: string;
+  name: string;
+  publishedAt: string;
+  htmlUrl: string;
+  body: string;
+  prerelease: boolean;
+  assetName: string | null;
+  assetSize: number | null;
+  downloadUrl: string | null;
+  assetDigest: string | null;
+  sha256SumsUrl: string | null;
+}
+
+export interface CoreUpdateState {
+  phase: CoreUpdatePhase;
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+  error: string | null;
+  targetTag: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  currentVersion: string | null;
+  currentReleaseTag: string | null;
+  currentPublishedAt: string | null;
+  binarySource: 'managed' | 'bundled';
+  bundledReleaseTag: string | null;
+  hasBackup: boolean;
+  backupReleaseTag: string | null;
+  latestRelease: CoreReleaseInfo | null;
+  availableReleases: CoreReleaseInfo[];
+  updateAvailable: boolean;
+  lastCheckedAt: string | null;
+  supported: boolean;
+  targetAssetSuffix: string | null;
 }
 
 export interface TrafficBucket {
@@ -112,7 +169,11 @@ export interface CoreStatus {
   managed: boolean;
   binaryAvailable: boolean;
   binaryPath: string;
+  binarySource?: 'managed' | 'bundled';
   version: string | null;
+  releaseTag?: string | null;
+  releasePublishedAt?: string | null;
+  bundledReleaseTag?: string | null;
   running: boolean;
   pid: number | null;
   startedAt: string | null;
@@ -135,6 +196,9 @@ export interface CoreStatus {
   authRequired?: boolean;
   appVersion?: string;
   capabilities?: EnvironmentCapabilities;
+  coreUpdateAvailable?: boolean;
+  latestCoreTag?: string | null;
+  coreUpdatePhase?: CoreUpdatePhase;
 }
 
 export interface ConcordVersion {

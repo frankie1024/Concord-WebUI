@@ -9,11 +9,26 @@ import type { AppConfig } from './config.js';
 
 const execFileAsync = promisify(execFile);
 
+export interface CoreReleaseMeta {
+  tag: string;
+  name?: string;
+  publishedAt?: string;
+  htmlUrl?: string;
+  assetName?: string;
+  sha256?: string;
+  installedAt?: string;
+  pinned?: boolean;
+}
+
 export interface CoreStatus {
   managed: boolean;
   binaryAvailable: boolean;
   binaryPath: string;
+  binarySource: 'managed' | 'bundled';
   version: string | null;
+  releaseTag: string | null;
+  releasePublishedAt: string | null;
+  bundledReleaseTag: string | null;
   running: boolean;
   pid: number | null;
   startedAt: string | null;
@@ -72,6 +87,10 @@ export class ConcordManager {
   private recentOutput: string[] = [];
   private binaryAvailable = false;
   private version: string | null = null;
+  private activeBinaryPath: string;
+  private binarySource: 'managed' | 'bundled' = 'bundled';
+  private activeReleaseMeta: CoreReleaseMeta | null = null;
+  private bundledReleaseMeta: CoreReleaseMeta | null = null;
   private activeControllerHost = '127.0.0.1';
   private activeControllerPort = 9090;
   private activeSecret = '';
@@ -81,15 +100,126 @@ export class ConcordManager {
 
   constructor(private readonly cfg: AppConfig) {
     fs.mkdirSync(this.cfg.concordHome, { recursive: true });
+    this.activeBinaryPath = this.cfg.concordBin;
     this.parseControllerSpec(this.cfg.concordController);
     this.activeSecret = this.cfg.concordSecret;
   }
 
-  async init(): Promise<void> {
-    this.binaryAvailable = await this.detectBinary();
-    if (this.binaryAvailable) {
-      this.version = await this.detectVersion();
+  get managedBinDir(): string {
+    return path.join(this.cfg.dataDir, 'bin');
+  }
+
+  get managedBinaryPath(): string {
+    return path.join(this.managedBinDir, process.platform === 'win32' ? 'concord.exe' : 'concord');
+  }
+
+  get backupBinaryPath(): string {
+    return path.join(this.managedBinDir, process.platform === 'win32' ? 'concord.prev.exe' : 'concord.prev');
+  }
+
+  get managedMetaPath(): string {
+    return path.join(this.managedBinDir, 'concord-release.json');
+  }
+
+  get backupMetaPath(): string {
+    return path.join(this.managedBinDir, 'concord-prev-release.json');
+  }
+
+  private get bundledMetaPath(): string {
+    return process.env.CONCORD_RELEASE_META || '/usr/local/share/concord-release.json';
+  }
+
+  private readMetaFile(filePath: string): CoreReleaseMeta | null {
+    if (!fs.existsSync(filePath)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Partial<CoreReleaseMeta>;
+      if (typeof parsed.tag === 'string' && parsed.tag.trim()) {
+        return {
+          tag: parsed.tag.trim(),
+          name: parsed.name,
+          publishedAt: parsed.publishedAt,
+          htmlUrl: parsed.htmlUrl,
+          assetName: parsed.assetName,
+          sha256: parsed.sha256,
+          installedAt: parsed.installedAt,
+          pinned: parsed.pinned,
+        };
+      }
+    } catch {
+      // ignore malformed metadata
     }
+    return null;
+  }
+
+  getActiveBinaryPath(): string {
+    return this.activeBinaryPath;
+  }
+
+  getBinarySource(): 'managed' | 'bundled' {
+    return this.binarySource;
+  }
+
+  getReleaseMeta(): CoreReleaseMeta | null {
+    return this.activeReleaseMeta;
+  }
+
+  getManagedReleaseMeta(): CoreReleaseMeta | null {
+    return this.readMetaFile(this.managedMetaPath);
+  }
+
+  getBundledReleaseMeta(): CoreReleaseMeta | null {
+    return this.readMetaFile(this.bundledMetaPath);
+  }
+
+  getBackupReleaseMeta(): CoreReleaseMeta | null {
+    return this.readMetaFile(this.backupMetaPath);
+  }
+
+  hasBackupBinary(): boolean {
+    return fs.existsSync(this.backupBinaryPath);
+  }
+
+  async reloadBinarySelection(): Promise<void> {
+    this.bundledReleaseMeta = this.getBundledReleaseMeta();
+    const managedMeta = this.getManagedReleaseMeta();
+    let managedExists = false;
+    try {
+      const stat = fs.statSync(this.managedBinaryPath);
+      managedExists = stat.isFile() && stat.size > 0;
+    } catch {
+      managedExists = false;
+    }
+
+    let useManaged = false;
+    if (managedExists) {
+      if (managedMeta?.pinned) {
+        useManaged = true;
+      } else if (this.bundledReleaseMeta?.publishedAt && managedMeta?.publishedAt) {
+        const bundledTs = Date.parse(this.bundledReleaseMeta.publishedAt);
+        const managedTs = Date.parse(managedMeta.publishedAt);
+        // Prefer bundled if user pulled a newer Docker image than the hot-updated binary
+        useManaged = !(Number.isFinite(bundledTs) && Number.isFinite(managedTs) && bundledTs > managedTs);
+      } else {
+        useManaged = true;
+      }
+    }
+
+    if (useManaged) {
+      this.activeBinaryPath = this.managedBinaryPath;
+      this.binarySource = 'managed';
+      this.activeReleaseMeta = managedMeta;
+    } else {
+      this.activeBinaryPath = this.cfg.concordBin;
+      this.binarySource = 'bundled';
+      this.activeReleaseMeta = this.bundledReleaseMeta;
+    }
+
+    this.binaryAvailable = await this.detectBinary();
+    this.version = this.binaryAvailable ? await this.detectVersion() : null;
+  }
+
+  async init(): Promise<void> {
+    await this.reloadBinarySelection();
     this.syncRuntimeControllerFromDisk();
   }
 
@@ -142,8 +272,12 @@ export class ConcordManager {
     return {
       managed: true,
       binaryAvailable: this.binaryAvailable,
-      binaryPath: this.cfg.concordBin,
+      binaryPath: this.activeBinaryPath,
+      binarySource: this.binarySource,
       version: this.version,
+      releaseTag: this.activeReleaseMeta?.tag ?? null,
+      releasePublishedAt: this.activeReleaseMeta?.publishedAt ?? null,
+      bundledReleaseTag: this.bundledReleaseMeta?.tag ?? null,
       running,
       pid: running && this.child?.pid ? this.child.pid : null,
       startedAt: running && this.startedAt ? this.startedAt.toISOString() : null,
@@ -243,7 +377,7 @@ export class ConcordManager {
     try {
       fs.writeFileSync(tmpFile, this.prepareEffectiveConfig(rawYaml), 'utf-8');
       const { stdout, stderr } = await execFileAsync(
-        this.cfg.concordBin,
+        this.activeBinaryPath,
         ['-t', '-d', this.cfg.concordHome, '-c', tmpFile],
         { timeout: 15000 }
       );
@@ -280,12 +414,11 @@ export class ConcordManager {
       this.consecutiveFailures = 0;
     }
     if (!this.binaryAvailable) {
-      this.binaryAvailable = await this.detectBinary();
+      await this.reloadBinarySelection();
       if (!this.binaryAvailable) {
-        this.lastError = `Concord binary not found at "${this.cfg.concordBin}".`;
+        this.lastError = `Concord binary not found at "${this.activeBinaryPath}".`;
         return this.getStatus();
       }
-      this.version = await this.detectVersion();
     }
 
     this.ensureConfigFileExists();
@@ -296,12 +429,12 @@ export class ConcordManager {
     this.stopping = false;
     this.lastError = null;
     this.lastExitCode = null;
-    const startMsg = `[concord-webui] Starting Concord: ${this.cfg.concordBin} run -d ${this.cfg.concordHome} -c ${this.configFilePath}`;
+    const startMsg = `[concord-webui] Starting Concord (${this.binarySource}): ${this.activeBinaryPath} run -d ${this.cfg.concordHome} -c ${this.configFilePath}`;
     console.log(startMsg);
     this.pushOutput(startMsg);
 
     const proc = spawn(
-      this.cfg.concordBin,
+      this.activeBinaryPath,
       ['run', '-d', this.cfg.concordHome, '-c', this.configFilePath],
       {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -506,11 +639,11 @@ export class ConcordManager {
   }
 
   private async detectBinary(): Promise<boolean> {
-    if (path.isAbsolute(this.cfg.concordBin)) {
-      return fs.existsSync(this.cfg.concordBin);
+    if (path.isAbsolute(this.activeBinaryPath)) {
+      return fs.existsSync(this.activeBinaryPath);
     }
     try {
-      await execFileAsync(this.cfg.concordBin, ['--version'], { timeout: 3000 });
+      await execFileAsync(this.activeBinaryPath, ['--version'], { timeout: 3000 });
       return true;
     } catch {
       return false;
@@ -519,7 +652,7 @@ export class ConcordManager {
 
   private async detectVersion(): Promise<string | null> {
     try {
-      const { stdout, stderr } = await execFileAsync(this.cfg.concordBin, ['--version'], { timeout: 3000 });
+      const { stdout, stderr } = await execFileAsync(this.activeBinaryPath, ['--version'], { timeout: 3000 });
       const text = (stdout || stderr || '').trim();
       return text.split(/\r?\n/)[0] || null;
     } catch {

@@ -500,7 +500,7 @@ export const ProxiesPage: React.FC = () => {
         <WifiOff className="w-10 h-10 mx-auto text-[var(--md-text-muted)]" />
         <h2 className="text-base font-semibold">未连接到 Concord 内核</h2>
         <p className="text-xs text-[var(--md-text-muted)]">
-          请先在「仪表盘」启动 Concord 内核，或在「配置」中导入并激活 Clash 订阅。
+          请先在「仪表盘」启动 Concord 内核，或在「配置」中导入并启用 Clash 订阅。
         </p>
       </div>
     );

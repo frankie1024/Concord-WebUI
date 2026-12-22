@@ -86,7 +86,7 @@ export const TrafficStatsCard: React.FC = () => {
 
       {rows.length === 0 ? (
         <div className="rounded-2xl bg-[var(--md-surface-low)] p-6 text-center text-xs text-[var(--md-text-muted)]">
-          暂无累计流量记录，产生代理连接后将自动按节点、域名和规则实时汇总。
+          暂无流量记录，产生代理连接后会自动按节点、域名和规则汇总。
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">

@@ -66,7 +66,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'heroStatus',
     title: '内核状态与电源',
-    desc: '运行状态、出口 IP/运营商、运行时长与大号电源开关',
+    desc: '运行状态、出口 IP 与运营商、运行时长及电源开关',
     spanClass: 'col-span-12 lg:col-span-6',
     sizeLabel: '宽卡',
     icon: Power,
@@ -98,7 +98,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'ipv6Toggle',
     title: 'IPv6 双栈开关',
-    desc: '临时切换 Concord 运行态 IPv6 解析与转发（永久生效请改 YAML）',
+    desc: '临时切换运行时的 IPv6 解析与转发（持久修改请改 YAML）',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Network,
@@ -106,7 +106,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'tunToggle',
     title: '虚拟网卡 (TUN)',
-    desc: '切换 Concord 原生 Rust TUN（仅在容器已挂载 /dev/net/tun 且具备 NET_ADMIN 时可用）',
+    desc: '切换 Rust TUN 虚拟网卡（需容器挂载 /dev/net/tun 并具备 NET_ADMIN 权限）',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Shield,
@@ -114,7 +114,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'lanIp',
     title: '内网代理地址',
-    desc: '展示宿主机局域网 IPv4、混合代理地址一键复制与 allow-lan 状态',
+    desc: '显示局域网 IPv4 代理地址、快捷复制与 allow-lan 状态',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Wifi,
@@ -122,7 +122,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'activeProfile',
     title: '当前配置概览',
-    desc: '显示生效配置名称、一键刷新及策略组/代理/规则数量',
+    desc: '显示当前配置名称、快捷刷新及策略组、代理和规则数量',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: FileCode2,
@@ -130,7 +130,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'serviceStatus',
     title: '服务状态探测',
-    desc: '经由 Concord 代理探测 Google / GitHub / OpenAI 等延迟',
+    desc: '通过 Concord 代理检测 Google、GitHub、OpenAI 等站点延迟',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Globe2,
@@ -138,7 +138,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'memoryInfo',
     title: '内存信息',
-    desc: '展示 Rust 内核与控制服务的内存占用及占比条',
+    desc: '显示内核与 WebUI 服务的内存占用及占比',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Cpu,
@@ -146,7 +146,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'liveConnections',
     title: '实时连接与最近请求',
-    desc: '紧凑展示实时连接与已关闭请求列表，支持标签切换',
+    desc: '显示实时连接与最近请求，支持标签切换',
     spanClass: 'col-span-12 lg:col-span-7',
     sizeLabel: '宽卡',
     icon: Activity,
@@ -154,7 +154,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'proxyGroups',
     title: '策略组快捷预览',
-    desc: '双列展示策略组首字徽标与当前节点，点击直达代理页',
+    desc: '双列显示策略组及当前节点，点击可跳转代理页',
     spanClass: 'col-span-12 lg:col-span-5',
     sizeLabel: '中卡',
     icon: Layers,
@@ -170,7 +170,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'tcpConcurrentToggle',
     title: 'TCP 并发开关',
-    desc: '一键开启或关闭多 IP 并发建连竞速',
+    desc: '开关多 IP 并发建连',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Zap,
@@ -178,7 +178,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'fakeIpFlush',
     title: '运维快捷操作',
-    desc: '一键清理 Fake-IP 缓存或重启 Concord Rust 内核',
+    desc: '清理 Fake-IP 缓存或重启 Concord 内核',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Trash2,
@@ -186,7 +186,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'coreConsole',
     title: '内核启动日志终端',
-    desc: '实时查看 Concord 进程最近的标准输出与报错信息',
+    desc: '查看 Concord 进程最近的标准输出与错误日志',
     spanClass: 'col-span-12',
     sizeLabel: '通栏',
     icon: Terminal,
@@ -340,7 +340,7 @@ export const DashboardPage: React.FC = () => {
 
   const resetLayout = () => {
     persistLayout(DEFAULT_LAYOUT);
-    pushToast('已恢复 FlClash 默认仪表盘布局', 'info');
+    pushToast('已恢复默认仪表盘布局', 'info');
   };
 
   // Load proxies snapshot for Profile stats & Proxy Groups preview card
@@ -1053,7 +1053,7 @@ export const DashboardPage: React.FC = () => {
                 <Cpu className="w-3.5 h-3.5" />
                 内存信息
               </span>
-              <span className="text-[10px]">Rust 零 GC</span>
+              <span className="text-[10px]">进程内存</span>
             </div>
 
             <div className="text-2xl font-bold tabular-nums tracking-tight">
@@ -1303,11 +1303,11 @@ export const DashboardPage: React.FC = () => {
         <div className="text-xs text-[var(--md-text-muted)]">
           {editMode ? (
             <span className="font-medium text-[var(--md-primary)]">
-              编辑模式：可拖拽卡片调整位置，点击右上角 ✕ 移除，或点「添加卡片」自由增减
+              编辑模式：拖拽卡片可调整顺序，点右上角 ✕ 可移除，或点击「添加卡片」增减
             </span>
           ) : (
             <span>
-              已启用 {visibleCards.length} 张功能卡片 · 点击右侧画笔可自由增减与排序
+              已显示 {visibleCards.length} 张卡片 · 点击右侧编辑按钮可调整布局
             </span>
           )}
         </div>
@@ -1362,7 +1362,7 @@ export const DashboardPage: React.FC = () => {
 
       {coreStatus && !coreStatus.binaryAvailable && connSettings.mode === 'managed' && (
         <div className="text-xs rounded-2xl px-4 py-3 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
-          当前环境未检测到 <code className="font-mono">{coreStatus.binaryPath}</code>。使用 Docker 镜像部署时会自动内置 Concord Rust 内核，也可在「设置」切换到远程控制器模式。
+          当前环境未检测到 <code className="font-mono">{coreStatus.binaryPath}</code>。Docker 镜像默认内置 Concord 内核，也可以在「设置」中切换到远程控制器模式。
         </div>
       )}
 
@@ -1457,7 +1457,7 @@ export const DashboardPage: React.FC = () => {
               <div>
                 <h3 className="text-base font-semibold">自定义仪表盘功能卡片</h3>
                 <p className="text-xs text-[var(--md-text-muted)] mt-0.5">
-                  自由勾选需要展示在仪表盘的卡片，点击「编辑布局」还可拖拽排序
+                  勾选要显示在仪表盘的卡片，进入编辑模式后可拖拽排序
                 </p>
               </div>
               <button

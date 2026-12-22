@@ -3,6 +3,7 @@ import type {
   ConcordVersion,
   ConnectionSettings,
   CoreStatus,
+  CoreUpdateState,
   DnsQueryResponse,
   NetCheckResponse,
   ProfileMeta,
@@ -120,6 +121,35 @@ export class ApiClient {
       method: 'POST',
       headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ content }),
+    });
+  }
+
+  getCoreUpdateStatus(): Promise<CoreUpdateState> {
+    return this.requestJson<CoreUpdateState>('/api/core/update/status', {
+      headers: this.serverHeaders(),
+    });
+  }
+
+  checkCoreUpdate(): Promise<CoreUpdateState> {
+    return this.requestJson<CoreUpdateState>('/api/core/update/check', {
+      method: 'POST',
+      headers: this.serverHeaders(),
+    });
+  }
+
+  applyCoreUpdate(tag?: string): Promise<CoreUpdateState> {
+    return this.requestJson<CoreUpdateState>('/api/core/update/apply', {
+      method: 'POST',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(tag ? { tag } : {}),
+    });
+  }
+
+  rollbackCoreUpdate(target: 'backup' | 'bundled' = 'backup'): Promise<CoreUpdateState> {
+    return this.requestJson<CoreUpdateState>('/api/core/update/rollback', {
+      method: 'POST',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ target }),
     });
   }
 

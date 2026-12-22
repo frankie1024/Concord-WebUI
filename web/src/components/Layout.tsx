@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowUpCircle,
   FileCode2,
   Globe,
   LayoutDashboard,
@@ -157,7 +158,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 }
               >
                 <Icon className="w-[18px] h-[18px] shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'settings' &&
+                  connSettings.mode === 'managed' &&
+                  coreStatus?.coreUpdateAvailable && (
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                      有更新
+                    </span>
+                  )}
               </button>
             );
           })}
@@ -248,6 +256,20 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
 
           <div className="flex items-center gap-2">
+            {connSettings.mode === 'managed' && coreStatus?.coreUpdateAvailable && (
+              <button
+                onClick={() => setPage('settings')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 hover:bg-emerald-500/20 transition-colors cursor-pointer"
+                title="前往设置页更新 Concord 内核"
+              >
+                <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  内核可更新 {coreStatus.latestCoreTag || ''}
+                </span>
+                <span className="sm:hidden">有更新</span>
+              </button>
+            )}
+
             {coreStatus?.activeProfileName && connSettings.mode === 'managed' && (
               <button
                 onClick={() => setPage('profiles')}

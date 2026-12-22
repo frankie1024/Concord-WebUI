@@ -48,7 +48,7 @@ function httpGetViaProxy(proxyPort: number, targetUrl: string, timeoutMs = 6000)
         path: targetUrl,
         headers: {
           Host: parsed.host,
-          'User-Agent': 'Concord-WebUI/0.1.2',
+          'User-Agent': 'Concord-WebUI/0.1.3',
           Accept: 'application/json',
         },
         timeout: timeoutMs,

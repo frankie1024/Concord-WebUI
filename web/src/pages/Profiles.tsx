@@ -7,7 +7,6 @@ import {
   FilePlus2,
   FileUp,
   Link2,
-  MoreVertical,
   Pencil,
   Puzzle,
   RefreshCw,
@@ -87,6 +86,7 @@ export const ProfilesPage: React.FC = () => {
   const [menuState, setMenuState] = useState<{
     profileId: string;
     anchor: { x: number; y: number };
+    mode: 'full' | 'more';
   } | null>(null);
 
   // App-style feature modals
@@ -119,19 +119,19 @@ export const ProfilesPage: React.FC = () => {
     ? profiles.find((p) => p.id === menuState.profileId) || null
     : null;
 
-  const openMenuAt = (profileId: string, x: number, y: number) => {
-    setMenuState({ profileId, anchor: { x, y } });
+  const openMenuAt = (profileId: string, x: number, y: number, mode: 'full' | 'more') => {
+    setMenuState({ profileId, anchor: { x, y }, mode });
   };
 
-  const handleOpenMenuFromButton = (profileId: string, e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleOpenMoreMenu = (profileId: string, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
-    openMenuAt(profileId, rect.right - 208, rect.bottom + 6);
+    openMenuAt(profileId, rect.right - 208, rect.bottom + 6, 'more');
   };
 
   const handleCardContextMenu = (profileId: string, e: React.MouseEvent) => {
     e.preventDefault();
-    openMenuAt(profileId, e.clientX, e.clientY);
+    openMenuAt(profileId, e.clientX, e.clientY, 'full');
   };
 
   const handleImportUrl = async (e: React.FormEvent) => {
@@ -413,7 +413,7 @@ export const ProfilesPage: React.FC = () => {
         <Code2 className="w-10 h-10 mx-auto text-[var(--md-text-muted)]" />
         <h2 className="text-base font-semibold">远程模式不支持服务端配置管理</h2>
         <p className="text-xs text-[var(--md-text-muted)] max-w-md mx-auto">
-          订阅管理、配置扩展覆写、YAML 校验与内核热切换由 Concord Web 内置控制服务提供。请切换到「内置托管模式」以使用完整的 FlClash 配置管理体验。
+          订阅管理、扩展覆写、YAML 校验与内核热切换由内置控制服务提供。切换到「内置托管模式」即可使用这些功能。
         </p>
       </div>
     );
@@ -425,7 +425,7 @@ export const ProfilesPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs text-[var(--md-text-muted)]">
-            支持订阅导入、扩展覆写（规则/YAML/脚本）、运行时配置查看、二维码分享及 <code className="font-mono">concord -t</code> 原生校验
+            支持订阅导入、扩展覆写（规则 / YAML / 脚本）、运行时配置查看、二维码分享和 <code className="font-mono">concord -t</code> 校验
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -581,10 +581,6 @@ export const ProfilesPage: React.FC = () => {
                       className="flex items-center gap-2 shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <span className="text-[11px] text-[var(--md-text-muted)] hidden sm:inline">
-                        {formatRelativeTime(profile.updatedAt)}
-                      </span>
-
                       <button
                         type="button"
                         disabled={isBusy}
@@ -606,16 +602,6 @@ export const ProfilesPage: React.FC = () => {
                         title={profile.active ? '当前已启用' : '点击启用此配置'}
                       >
                         {profile.active && <Check className="w-3.5 h-3.5 stroke-[3]" />}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={(e) => handleOpenMenuFromButton(profile.id, e)}
-                        className="p-1.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer transition-colors"
-                        title="更多操作（编辑、扩展、同步、运行时配置、二维码、导出）"
-                      >
-                        <MoreVertical className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -714,10 +700,10 @@ export const ProfilesPage: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={(e) => handleOpenMenuFromButton(profile.id, e)}
+                      onClick={(e) => handleOpenMoreMenu(profile.id, e)}
                       disabled={isBusy}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-medium bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] cursor-pointer disabled:opacity-50"
-                      title="打开更多菜单"
+                      title="更多操作"
                     >
                       更多
                     </button>
@@ -729,11 +715,12 @@ export const ProfilesPage: React.FC = () => {
         </div>
       )}
 
-      {/* FlClash App Floating Action Menu */}
+      {/* Profile Floating Action Menu */}
       {activeMenuProfile && menuState && (
         <ProfileActionMenu
           profile={activeMenuProfile}
           anchor={menuState.anchor}
+          mode={menuState.mode}
           onClose={() => setMenuState(null)}
           onEdit={() => setEditingMetaProfile(activeMenuProfile)}
           onExtension={() => setOverrideProfile(activeMenuProfile)}
@@ -860,7 +847,7 @@ export const ProfilesPage: React.FC = () => {
                   onChange={(e) => setImportAutoUpdate(e.target.checked)}
                   className="accent-[var(--md-primary)]"
                 />
-                开启每 24 小时自动更新此订阅（可在「编辑」中调整间隔）
+                每 24 小时自动更新此订阅（可在「编辑」中调整间隔）
               </label>
             </div>
 

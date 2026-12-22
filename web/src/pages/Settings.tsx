@@ -14,6 +14,7 @@ import {
   Sliders,
   Sparkles,
 } from 'lucide-react';
+import { CoreUpdateCard } from '../components/CoreUpdateCard';
 import { DEFAULT_FEATURES, useApp } from '../store/appStore';
 import type { ConnectionMode, FeatureFlags, SeedColor, ThemeMode } from '../types';
 import { copyToClipboard } from '../utils/browser';
@@ -37,18 +38,18 @@ const FEATURE_ITEMS: {
   {
     key: 'trafficStats',
     title: '多维度流量统计',
-    desc: '在仪表盘按出站节点、目标域名与命中规则累计流量排行（本地持久保存）',
+    desc: '在仪表盘按出站节点、目标域名和命中规则统计累计流量（保存在浏览器本地）',
   },
   {
     key: 'ipCheck',
     title: '出口 IP 与多站点连通性检测',
-    desc: '在仪表盘一键通过代理探测出口 IP/归属地及 Google/GitHub/OpenAI 等延迟',
+    desc: '在仪表盘通过代理检测出口 IP、归属地及 Google、GitHub、OpenAI 等站点延迟',
     managedOnly: true,
   },
   {
     key: 'dnsQuery',
     title: 'DNS 解析诊断工具',
-    desc: '在导航栏启用「DNS 诊断」页，调用内核 /dns/query 实测 A/AAAA/HTTPS/TXT 等记录',
+    desc: '在导航栏显示「DNS 诊断」页，调用内核 /dns/query 查询 A、AAAA、HTTPS、TXT 等记录',
   },
   {
     key: 'closedConnections',
@@ -58,23 +59,23 @@ const FEATURE_ITEMS: {
   {
     key: 'connectionGrouping',
     title: '连接分组聚合视图',
-    desc: '在连接页支持按目标域名或出站节点合并展示连接数量与上下行流量',
+    desc: '在连接页按目标域名或出站节点汇总连接数与上下行流量',
   },
   {
     key: 'autoUpdateProfiles',
     title: '订阅定时自动更新',
-    desc: '由服务端后台按周期自动刷新所有远程订阅链接，并热重载当前启用的配置',
+    desc: '服务端按周期自动刷新所有远程订阅，并在当前配置更新后重载内核',
     managedOnly: true,
   },
   {
     key: 'showNodeDetails',
     title: '代理节点扩展详情',
-    desc: '在代理卡片上显示 UDP 徽标与策略组节点总数（关闭时保持极简 FlClash 视图）',
+    desc: '在代理卡片上显示 UDP 标识和策略组节点数（关闭后视图更简洁）',
   },
   {
     key: 'showCoreConsole',
     title: '仪表盘内核输出终端',
-    desc: '在仪表盘底部展示托管模式 Concord 进程最近的标准输出日志片段',
+    desc: '在仪表盘显示托管模式下 Concord 进程最近的标准输出日志',
     managedOnly: true,
   },
 ];
@@ -106,7 +107,7 @@ const DOCKER_YAML_TIPS: DockerYamlTip[] = [
     id: 'ports',
     title: '代理端口与局域网监听 (mixed-port / allow-lan)',
     summary:
-      'Docker 中通过 WebUI 临时改端口既无法持久化，也容易与容器端口映射脱节或误关局域网监听导致断连。建议写入「配置 → 扩展 → YAML 覆写」持久化生效。',
+      '在 Docker 环境中，通过面板临时修改端口既不会持久化，也容易与容器端口映射不一致，或因误关局域网监听导致断连。建议写入「配置 → 扩展 → YAML 覆写」。',
     snippetLabel: 'config.yaml / 扩展 YAML 覆写',
     snippet: `mixed-port: 7890
 allow-lan: true
@@ -265,6 +266,9 @@ export const SettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-4 max-w-4xl">
+      {/* Concord Core Update System (Managed Mode) */}
+      <CoreUpdateCard />
+
       {/* Independent Feature Module Toggles */}
       <section className="md-card p-5 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -274,7 +278,7 @@ export const SettingsPage: React.FC = () => {
               <h2 className="text-base font-semibold">功能模块独立开关</h2>
             </div>
             <p className="text-xs text-[var(--md-text-muted)] mt-0.5">
-              借鉴 metacubexd / zashboard / FlClash 社区高频能力，可按需独立启停，关闭后界面保持极简且停止对应采集
+              各项增强功能均可单独开关，关闭后会隐藏对应入口并停止相关数据采集
             </p>
           </div>
           <button
@@ -512,7 +516,7 @@ export const SettingsPage: React.FC = () => {
               {
                 id: 'managed' as const,
                 title: '内置托管模式（推荐）',
-                desc: '直接管理同容器内置的 Concord Rust 内核、订阅与 YAML 配置',
+                desc: '直接管理当前容器内的 Concord 内核、订阅与 YAML 配置',
               },
               {
                 id: 'remote' as const,
@@ -649,7 +653,7 @@ export const SettingsPage: React.FC = () => {
               <h2 className="text-base font-semibold">Docker 环境与 YAML 配置提示</h2>
             </div>
             <p className="text-xs text-[var(--md-text-muted)] mt-0.5">
-              在容器环境中，端口、TUN 权限、DNS、控制器密钥等底层参数无法在 WebUI 安全持久化，请通过配置 YAML 或环境变量修改
+              在容器环境中，端口、TUN 权限、DNS 和控制器密钥等参数无法通过面板持久保存，请在配置 YAML 或环境变量中修改
             </p>
           </div>
           {connSettings.mode === 'managed' && (
@@ -754,10 +758,10 @@ export const SettingsPage: React.FC = () => {
           <h2 className="text-base font-semibold">关于 Concord WebUI</h2>
         </div>
         <p>
-          基于 FlClash 新一代 Rust 内核 <strong>Concord</strong> 构建的一体化 Docker 代理面板，采用仿 FlClash Material You 设计语言，支持订阅管理、配置校验、节点测速、多维度流量统计、DNS 诊断、出口连通性检测与独立功能模块开关。
+          基于 <strong>Concord</strong>（FlClash 的 Rust 内核）构建的 Docker 代理面板，界面采用 Material You 风格，支持订阅管理、扩展覆写、配置校验、节点测速、流量统计、DNS 诊断与出口连通性检测。
         </p>
         <div className="flex flex-wrap gap-4 pt-1">
-          <span>WebUI 版本：v{coreStatus?.appVersion || '0.1.2'}</span>
+          <span>WebUI 版本：v{coreStatus?.appVersion || '0.1.3'}</span>
           <span>内核版本：{concordVersion?.version || coreStatus?.version || '未知'}</span>
           {coreStatus && (
             <span>

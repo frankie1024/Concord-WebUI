@@ -140,7 +140,7 @@ export const DnsQueryPage: React.FC = () => {
               DNS 解析诊断
             </h2>
             <p className="text-xs text-[var(--md-text-muted)] mt-0.5">
-              调用 Concord 内核内置 DNS 引擎，实时验证 Fake-IP、nameserver 分流与解析耗时
+              调用 Concord 内置 DNS 接口，测试 Fake-IP、nameserver 分流结果与解析耗时
             </p>
           </div>
           <button

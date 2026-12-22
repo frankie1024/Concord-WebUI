@@ -123,7 +123,7 @@ export function applyProfileOverride(
 
     if (patchLoaded !== null && patchLoaded !== undefined) {
       if (!isPlainObject(patchLoaded)) {
-        throw new Error('YAML 覆写内容根节点必须为 YAML 对象（Key-Value 映射）');
+        throw new Error('YAML 覆写内容的根节点必须为对象（键值对映射）');
       }
 
       const patchCopy: Record<string, unknown> = { ...patchLoaded };
@@ -198,7 +198,7 @@ export function applyProfileOverride(
       "use strict";
       ${normalized.script}
       if (typeof main !== 'function') {
-        throw new Error('JS 覆写脚本必须定义 function main(config, profileName) 函数');
+        throw new Error('JS 覆写脚本必须定义 function main(config, profileName)');
       }
       const __input__ = JSON.parse(__configJson__);
       const __output__ = main(__input__, __profileName__);
