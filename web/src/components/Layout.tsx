@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   FileCode2,
@@ -6,7 +6,9 @@ import {
   LayoutDashboard,
   ListFilter,
   Moon,
+  MoreHorizontal,
   Power,
+  Radar,
   ScrollText,
   Settings,
   Sun,
@@ -27,6 +29,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'profiles', label: '配置', icon: FileCode2 },
   { id: 'connections', label: '连接', icon: Activity },
   { id: 'rules', label: '规则', icon: ListFilter },
+  { id: 'dns', label: 'DNS 诊断', icon: Radar },
   { id: 'logs', label: '日志', icon: ScrollText },
   { id: 'settings', label: '设置', icon: Settings },
 ];
@@ -37,6 +40,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     setPage,
     theme,
     setTheme,
+    features,
     coreStatus,
     concordVersion,
     concordConnected,
@@ -46,6 +50,17 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     refreshCoreState,
     pushToast,
   } = useApp();
+
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  const visibleNavItems = useMemo(
+    () => NAV_ITEMS.filter((item) => item.id !== 'dns' || features.dnsQuery),
+    [features.dnsQuery]
+  );
+
+  const mobilePrimaryItems = visibleNavItems.slice(0, 4);
+  const mobileOverflowItems = visibleNavItems.slice(4);
+  const isOverflowActive = mobileOverflowItems.some((item) => item.id === page);
 
   const toggleThemeQuick = () => {
     const isDark = document.documentElement.classList.contains('dark');
@@ -71,7 +86,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     }
   };
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === page) ?? NAV_ITEMS[0];
+  const currentNav = visibleNavItems.find((n) => n.id === page) ?? visibleNavItems[0];
   const isRunning = connSettings.mode === 'managed' ? Boolean(coreStatus?.running) : concordConnected;
 
   return (
@@ -120,7 +135,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
         {/* Navigation Pills */}
         <nav className="flex-1 flex flex-col gap-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = page === item.id;
             return (
@@ -260,15 +275,57 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         </main>
       </div>
 
+      {/* Mobile Overflow Menu */}
+      {mobileMoreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px]"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="fixed bottom-20 right-3 w-48 rounded-3xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)] shadow-2xl p-2 space-y-1"
+          >
+            {mobileOverflowItems.map((item) => {
+              const Icon = item.icon;
+              const active = page === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setPage(item.id);
+                    setMobileMoreOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl text-xs font-semibold transition-colors cursor-pointer"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--md-primary-container)',
+                          color: 'var(--md-on-primary-container)',
+                        }
+                      : { color: 'var(--md-text)' }
+                  }
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Mobile Bottom Material Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[var(--md-surface)]/95 backdrop-blur-md border-t border-[var(--md-outline-variant)] px-2 flex items-center justify-around">
-        {NAV_ITEMS.slice(0, 5).map((item) => {
+        {mobilePrimaryItems.map((item) => {
           const Icon = item.icon;
           const active = page === item.id;
           return (
             <button
               key={item.id}
-              onClick={() => setPage(item.id)}
+              onClick={() => {
+                setPage(item.id);
+                setMobileMoreOpen(false);
+              }}
               className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] py-1"
             >
               <span
@@ -295,13 +352,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           );
         })}
         <button
-          onClick={() => setPage(page === 'settings' ? 'logs' : 'settings')}
+          onClick={() => setMobileMoreOpen((v) => !v)}
           className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] py-1"
         >
           <span
             className="px-3.5 py-1 rounded-full transition-colors"
             style={
-              page === 'settings' || page === 'logs'
+              isOverflowActive || mobileMoreOpen
                 ? {
                     backgroundColor: 'var(--md-primary-container)',
                     color: 'var(--md-on-primary-container)',
@@ -309,9 +366,17 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 : { color: 'var(--md-text-muted)' }
             }
           >
-            <Settings className="w-4 h-4" />
+            <MoreHorizontal className="w-4 h-4" />
           </span>
-          <span className="text-[10px] font-medium text-[var(--md-text-muted)]">更多</span>
+          <span
+            className={`text-[10px] font-medium ${
+              isOverflowActive || mobileMoreOpen
+                ? 'text-[var(--md-text)]'
+                : 'text-[var(--md-text-muted)]'
+            }`}
+          >
+            更多
+          </span>
         </button>
       </nav>
     </div>

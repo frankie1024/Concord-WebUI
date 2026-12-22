@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Clock,
   Code2,
   FilePlus2,
   Link2,
@@ -15,11 +16,20 @@ import type { ProfileMeta, ValidateResult } from '../types';
 import { formatBytes, formatExpireDate, formatRelativeTime } from '../utils/format';
 
 export const ProfilesPage: React.FC = () => {
-  const { api, connSettings, refreshCoreState, pushToast } = useApp();
+  const {
+    api,
+    connSettings,
+    features,
+    serverSettings,
+    setPage,
+    refreshCoreState,
+    pushToast,
+  } = useApp();
 
   const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [refreshingAll, setRefreshingAll] = useState(false);
 
   // Import URL modal
   const [showUrlModal, setShowUrlModal] = useState(false);
@@ -163,6 +173,24 @@ export const ProfilesPage: React.FC = () => {
     }
   };
 
+  const handleRefreshAll = async () => {
+    const remoteList = profiles.filter((p) => p.type === 'url' && p.url);
+    if (remoteList.length === 0) return;
+    setRefreshingAll(true);
+    let okCount = 0;
+    for (const p of remoteList) {
+      try {
+        await api.refreshProfile(p.id);
+        okCount += 1;
+      } catch {
+        // continue refreshing remaining profiles
+      }
+    }
+    await Promise.all([loadProfiles(), refreshCoreState()]);
+    setRefreshingAll(false);
+    pushToast(`已刷新 ${okCount}/${remoteList.length} 个远程订阅`, okCount > 0 ? 'success' : 'error');
+  };
+
   const handleDelete = async (profile: ProfileMeta) => {
     if (!window.confirm(`确定删除配置「${profile.name}」吗？`)) return;
     setBusyId(profile.id);
@@ -198,7 +226,17 @@ export const ProfilesPage: React.FC = () => {
             支持 Clash / mihomo 订阅链接导入、流量信息解析及 `concord -t` 原生语法校验
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {profiles.filter((p) => p.type === 'url').length > 1 && (
+            <button
+              onClick={() => void handleRefreshAll()}
+              disabled={refreshingAll}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[var(--md-surface)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-spin' : ''}`} />
+              全部刷新
+            </button>
+          )}
           <button
             onClick={handleOpenCreate}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[var(--md-surface)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer"
@@ -216,6 +254,33 @@ export const ProfilesPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Auto-Update Status Banner (when feature enabled) */}
+      {features.autoUpdateProfiles && serverSettings && (
+        <div
+          className="rounded-2xl px-4 py-3 flex items-center justify-between gap-3 flex-wrap text-xs"
+          style={{
+            backgroundColor: 'var(--md-primary-container)',
+            color: 'var(--md-on-primary-container)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 shrink-0" />
+            <span>
+              已启用后台定时自动更新：每 <strong>{serverSettings.autoUpdateIntervalHours}</strong> 小时刷新远程订阅
+              {serverSettings.lastAutoUpdateAt
+                ? ` · 上次自动更新于 ${formatRelativeTime(serverSettings.lastAutoUpdateAt)}`
+                : ' · 等待首次定时执行'}
+            </span>
+          </div>
+          <button
+            onClick={() => setPage('settings')}
+            className="font-semibold underline underline-offset-2 cursor-pointer"
+          >
+            调整周期
+          </button>
+        </div>
+      )}
 
       {/* Profiles Grid (FlClash Card Aesthetic) */}
       {loading && profiles.length === 0 ? (

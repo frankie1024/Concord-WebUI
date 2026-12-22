@@ -4,6 +4,12 @@ import path from 'node:path';
 import yaml from 'js-yaml';
 import type { AppConfig } from './config.js';
 import { ConcordManager, DEFAULT_STARTER_CONFIG } from './concord.js';
+import {
+  applyProfileOverride,
+  hasActiveOverride,
+  normalizeProfileOverride,
+  type ProfileOverride,
+} from './override.js';
 
 export interface SubscriptionInfo {
   upload: number;
@@ -22,7 +28,11 @@ export interface ProfileMeta {
   size: number;
   proxyCount: number;
   ruleCount: number;
+  proxyGroups?: string[];
   subscriptionInfo?: SubscriptionInfo;
+  autoUpdate?: boolean;
+  autoUpdateDurationMinutes?: number;
+  override?: ProfileOverride;
 }
 
 interface ProfilesIndex {
@@ -33,6 +43,8 @@ export class ProfileStore {
   private readonly profilesDir: string;
   private readonly indexPath: string;
   private profiles: ProfileMeta[] = [];
+  private autoUpdateTimer: NodeJS.Timeout | null = null;
+  private runningPerProfileUpdate = false;
 
   constructor(
     private readonly cfg: AppConfig,
@@ -43,22 +55,70 @@ export class ProfileStore {
     fs.mkdirSync(this.profilesDir, { recursive: true });
     this.loadIndex();
     this.bootstrapInitialProfile();
+    this.startPerProfileScheduler();
+  }
+
+  stop(): void {
+    if (this.autoUpdateTimer) {
+      clearInterval(this.autoUpdateTimer);
+      this.autoUpdateTimer = null;
+    }
   }
 
   list(): ProfileMeta[] {
-    return this.profiles.map((p) => ({ ...p }));
+    let mutated = false;
+    for (const p of this.profiles) {
+      if (!Array.isArray(p.proxyGroups)) {
+        const filePath = this.profileFilePath(p.id);
+        if (fs.existsSync(filePath)) {
+          try {
+            const stats = this.inspectYamlStats(fs.readFileSync(filePath, 'utf-8'));
+            p.proxyGroups = stats.proxyGroups;
+            mutated = true;
+          } catch {
+            p.proxyGroups = [];
+          }
+        } else {
+          p.proxyGroups = [];
+        }
+      }
+    }
+    if (mutated) {
+      this.saveIndex();
+    }
+    return this.profiles.map((p) => this.cloneMeta(p));
   }
 
   getActive(): ProfileMeta | undefined {
-    return this.profiles.find((p) => p.active);
+    const found = this.profiles.find((p) => p.active);
+    return found ? this.cloneMeta(found) : undefined;
   }
 
   getById(id: string): ProfileMeta | undefined {
+    const found = this.profiles.find((p) => p.id === id);
+    return found ? this.cloneMeta(found) : undefined;
+  }
+
+  private getMutableById(id: string): ProfileMeta | undefined {
     return this.profiles.find((p) => p.id === id);
   }
 
+  private cloneMeta(p: ProfileMeta): ProfileMeta {
+    return {
+      ...p,
+      proxyGroups: p.proxyGroups ? [...p.proxyGroups] : [],
+      subscriptionInfo: p.subscriptionInfo ? { ...p.subscriptionInfo } : undefined,
+      override: p.override
+        ? {
+            ...p.override,
+            rules: (p.override.rules || []).map((r) => ({ ...r })),
+          }
+        : undefined,
+    };
+  }
+
   getContent(id: string): string {
-    const meta = this.getById(id);
+    const meta = this.getMutableById(id);
     if (!meta) {
       throw new Error('Profile not found');
     }
@@ -69,7 +129,31 @@ export class ProfileStore {
     return fs.readFileSync(filePath, 'utf-8');
   }
 
-  async importFromUrl(url: string, customName?: string): Promise<ProfileMeta> {
+  getRuntimeContent(
+    id: string,
+    draftOverride?: ProfileOverride | null
+  ): { content: string; hasOverride: boolean; active: boolean; name: string } {
+    const meta = this.getMutableById(id);
+    if (!meta) {
+      throw new Error('Profile not found');
+    }
+    const raw = this.getContent(id);
+    const effectiveOverride = draftOverride !== undefined ? draftOverride : meta.override;
+    const merged = applyProfileOverride(raw, effectiveOverride, meta.name);
+    const effective = this.concord.prepareEffectiveConfig(merged);
+    return {
+      content: effective,
+      hasOverride: hasActiveOverride(effectiveOverride),
+      active: meta.active,
+      name: meta.name,
+    };
+  }
+
+  async importFromUrl(
+    url: string,
+    customName?: string,
+    options?: { autoUpdate?: boolean; autoUpdateDurationMinutes?: number }
+  ): Promise<ProfileMeta> {
     const trimmedUrl = url.trim();
     if (!/^https?:\/\//i.test(trimmedUrl)) {
       throw new Error('Subscription URL must start with http:// or https://');
@@ -82,6 +166,12 @@ export class ProfileStore {
 
     fs.writeFileSync(this.profileFilePath(id), fetched.content, 'utf-8');
 
+    const duration =
+      typeof options?.autoUpdateDurationMinutes === 'number' &&
+      Number.isFinite(options.autoUpdateDurationMinutes)
+        ? Math.max(15, Math.min(43200, Math.round(options.autoUpdateDurationMinutes)))
+        : 1440;
+
     const meta: ProfileMeta = {
       id,
       name,
@@ -92,12 +182,15 @@ export class ProfileStore {
       size: Buffer.byteLength(fetched.content, 'utf-8'),
       proxyCount: stats.proxyCount,
       ruleCount: stats.ruleCount,
+      proxyGroups: stats.proxyGroups,
       subscriptionInfo: fetched.subscriptionInfo,
+      autoUpdate: Boolean(options?.autoUpdate),
+      autoUpdateDurationMinutes: duration,
     };
 
     this.profiles.unshift(meta);
     this.saveIndex();
-    return meta;
+    return this.cloneMeta(meta);
   }
 
   createFromContent(name: string, content: string): ProfileMeta {
@@ -120,60 +213,113 @@ export class ProfileStore {
       size: Buffer.byteLength(content, 'utf-8'),
       proxyCount: stats.proxyCount,
       ruleCount: stats.ruleCount,
+      proxyGroups: stats.proxyGroups,
+      autoUpdate: false,
+      autoUpdateDurationMinutes: 1440,
     };
 
     this.profiles.unshift(meta);
     this.saveIndex();
-    return meta;
+    return this.cloneMeta(meta);
   }
 
   async update(
     id: string,
-    patch: { name?: string; url?: string; content?: string }
+    patch: {
+      name?: string;
+      url?: string;
+      content?: string;
+      autoUpdate?: boolean;
+      autoUpdateDurationMinutes?: number;
+      override?: ProfileOverride;
+    }
   ): Promise<ProfileMeta> {
-    const meta = this.getById(id);
+    const meta = this.getMutableById(id);
     if (!meta) {
       throw new Error('Profile not found');
     }
 
-    if (typeof patch.name === 'string' && patch.name.trim()) {
-      meta.name = patch.name.trim().slice(0, 80);
+    const nextName =
+      typeof patch.name === 'string' && patch.name.trim()
+        ? patch.name.trim().slice(0, 80)
+        : meta.name;
+
+    const nextContent = typeof patch.content === 'string' ? patch.content : this.getContent(id);
+    if (typeof patch.content === 'string') {
+      this.assertValidYaml(patch.content);
     }
+
+    let overrideChanged = false;
+    let nextOverride = meta.override;
+    if (patch.override !== undefined) {
+      nextOverride = normalizeProfileOverride(patch.override);
+      overrideChanged = true;
+    }
+
+    // Validate combined effective YAML before writing anything to disk
+    const effectiveYaml = applyProfileOverride(nextContent, nextOverride, nextName);
+
+    meta.name = nextName;
 
     if (typeof patch.url === 'string') {
       const cleaned = patch.url.trim();
       if (cleaned) {
+        if (!/^https?:\/\//i.test(cleaned)) {
+          throw new Error('Subscription URL must start with http:// or https://');
+        }
         meta.url = cleaned;
         meta.type = 'url';
+      } else {
+        delete meta.url;
+        meta.type = 'file';
+        meta.autoUpdate = false;
       }
+    }
+
+    if (typeof patch.autoUpdate === 'boolean') {
+      meta.autoUpdate = meta.type === 'url' ? patch.autoUpdate : false;
+    }
+
+    if (
+      typeof patch.autoUpdateDurationMinutes === 'number' &&
+      Number.isFinite(patch.autoUpdateDurationMinutes)
+    ) {
+      meta.autoUpdateDurationMinutes = Math.max(
+        15,
+        Math.min(43200, Math.round(patch.autoUpdateDurationMinutes))
+      );
+    }
+
+    if (overrideChanged) {
+      meta.override = nextOverride;
     }
 
     let contentChanged = false;
     if (typeof patch.content === 'string') {
-      this.assertValidYaml(patch.content);
       fs.writeFileSync(this.profileFilePath(id), patch.content, 'utf-8');
       const stats = this.inspectYamlStats(patch.content);
       meta.size = Buffer.byteLength(patch.content, 'utf-8');
       meta.proxyCount = stats.proxyCount;
       meta.ruleCount = stats.ruleCount;
+      meta.proxyGroups = stats.proxyGroups;
       meta.updatedAt = new Date().toISOString();
       contentChanged = true;
     }
 
     this.saveIndex();
 
-    if (contentChanged && meta.active) {
-      this.concord.writeActiveConfig(this.getContent(id));
+    if ((contentChanged || overrideChanged) && meta.active) {
+      this.concord.writeActiveConfig(effectiveYaml);
       if (this.concord.isRunning()) {
         await this.concord.restart();
       }
     }
 
-    return { ...meta };
+    return this.cloneMeta(meta);
   }
 
   async refresh(id: string): Promise<ProfileMeta> {
-    const meta = this.getById(id);
+    const meta = this.getMutableById(id);
     if (!meta) {
       throw new Error('Profile not found');
     }
@@ -188,6 +334,7 @@ export class ProfileStore {
     meta.size = Buffer.byteLength(fetched.content, 'utf-8');
     meta.proxyCount = stats.proxyCount;
     meta.ruleCount = stats.ruleCount;
+    meta.proxyGroups = stats.proxyGroups;
     meta.updatedAt = new Date().toISOString();
     if (fetched.subscriptionInfo) {
       meta.subscriptionInfo = fetched.subscriptionInfo;
@@ -196,23 +343,34 @@ export class ProfileStore {
     this.saveIndex();
 
     if (meta.active) {
-      this.concord.writeActiveConfig(fetched.content);
+      let effective = fetched.content;
+      try {
+        effective = applyProfileOverride(fetched.content, meta.override, meta.name);
+      } catch (err) {
+        console.warn(
+          `[concord-webui] Failed to apply override on refreshed profile "${meta.name}":`,
+          err instanceof Error ? err.message : String(err)
+        );
+        throw err;
+      }
+      this.concord.writeActiveConfig(effective);
       if (this.concord.isRunning()) {
         await this.concord.restart();
       }
     }
 
-    return { ...meta };
+    return this.cloneMeta(meta);
   }
 
   async activate(id: string): Promise<ProfileMeta> {
-    const meta = this.getById(id);
+    const meta = this.getMutableById(id);
     if (!meta) {
       throw new Error('Profile not found');
     }
 
     const content = this.getContent(id);
-    this.concord.writeActiveConfig(content);
+    const effective = applyProfileOverride(content, meta.override, meta.name);
+    this.concord.writeActiveConfig(effective);
 
     for (const item of this.profiles) {
       item.active = item.id === id;
@@ -223,7 +381,7 @@ export class ProfileStore {
       await this.concord.restart();
     }
 
-    return { ...meta };
+    return this.cloneMeta(meta);
   }
 
   remove(id: string): void {
@@ -332,25 +490,76 @@ export class ProfileStore {
     }
   }
 
-  private inspectYamlStats(content: string): { proxyCount: number; ruleCount: number } {
+  private inspectYamlStats(content: string): {
+    proxyCount: number;
+    ruleCount: number;
+    proxyGroups: string[];
+  } {
     try {
       const loaded = yaml.load(content) as Record<string, unknown> | null;
       if (!loaded || typeof loaded !== 'object') {
-        return { proxyCount: 0, ruleCount: 0 };
+        return { proxyCount: 0, ruleCount: 0, proxyGroups: [] };
       }
       const proxyCount = Array.isArray(loaded.proxies) ? loaded.proxies.length : 0;
       const ruleCount = Array.isArray(loaded.rules) ? loaded.rules.length : 0;
-      return { proxyCount, ruleCount };
+      const rawGroups = Array.isArray(loaded['proxy-groups']) ? loaded['proxy-groups'] : [];
+      const proxyGroups = rawGroups
+        .map((g) => (g && typeof g === 'object' ? (g as { name?: unknown }).name : undefined))
+        .filter((n): n is string => typeof n === 'string' && n.trim().length > 0);
+      return { proxyCount, ruleCount, proxyGroups };
     } catch {
-      return { proxyCount: 0, ruleCount: 0 };
+      return { proxyCount: 0, ruleCount: 0, proxyGroups: [] };
+    }
+  }
+
+  private startPerProfileScheduler(): void {
+    this.autoUpdateTimer = setInterval(() => {
+      void this.tickPerProfileAutoUpdate();
+    }, 5 * 60 * 1000);
+    this.autoUpdateTimer.unref();
+  }
+
+  private async tickPerProfileAutoUpdate(): Promise<void> {
+    if (this.runningPerProfileUpdate) return;
+    this.runningPerProfileUpdate = true;
+    try {
+      const now = Date.now();
+      const candidates = this.profiles.filter(
+        (p) => p.type === 'url' && Boolean(p.url) && p.autoUpdate === true
+      );
+      for (const p of candidates) {
+        const intervalMin = Math.max(15, p.autoUpdateDurationMinutes ?? 1440);
+        const lastTs = new Date(p.updatedAt).getTime();
+        if (Number.isFinite(lastTs) && now - lastTs < intervalMin * 60 * 1000) {
+          continue;
+        }
+        try {
+          await this.refresh(p.id);
+          console.log(`[concord-webui] Per-profile auto-updated "${p.name}" (every ${intervalMin}m)`);
+        } catch (err) {
+          console.warn(
+            `[concord-webui] Per-profile auto-update failed for "${p.name}":`,
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      }
+    } finally {
+      this.runningPerProfileUpdate = false;
     }
   }
 
   private bootstrapInitialProfile(): void {
     if (this.profiles.length > 0) {
-      const active = this.getActive();
+      const active = this.getMutableById(this.profiles.find((p) => p.active)?.id || '');
       if (active && fs.existsSync(this.profileFilePath(active.id)) && !fs.existsSync(this.concord.configFilePath)) {
-        this.concord.writeActiveConfig(this.getContent(active.id));
+        const raw = this.getContent(active.id);
+        let effective = raw;
+        try {
+          effective = applyProfileOverride(raw, active.override, active.name);
+        } catch {
+          effective = raw;
+        }
+        this.concord.writeActiveConfig(effective);
       }
       return;
     }
@@ -374,6 +583,9 @@ export class ProfileStore {
         size: Buffer.byteLength(existingConfig, 'utf-8'),
         proxyCount: stats.proxyCount,
         ruleCount: stats.ruleCount,
+        proxyGroups: stats.proxyGroups,
+        autoUpdate: false,
+        autoUpdateDurationMinutes: 1440,
       },
     ];
     this.saveIndex();

@@ -68,7 +68,15 @@ function getPlainLatencyTextClass(delay?: number): string {
 }
 
 export const ProxiesPage: React.FC = () => {
-  const { api, concordConnected, concordConfig, updateConcordConfig, pushToast } = useApp();
+  const {
+    api,
+    concordConnected,
+    concordConfig,
+    features,
+    latencyConfig,
+    updateConcordConfig,
+    pushToast,
+  } = useApp();
 
   const [proxiesMap, setProxiesMap] = useState<Record<string, ProxyItem>>({});
   const [providers, setProviders] = useState<ProxyProvider[]>([]);
@@ -257,7 +265,7 @@ export const ProxiesPage: React.FC = () => {
     e.stopPropagation();
     setTestingNodes((prev) => ({ ...prev, [nodeName]: true }));
     try {
-      const res = await api.testProxyDelay(nodeName);
+      const res = await api.testProxyDelay(nodeName, latencyConfig.url, latencyConfig.timeout);
       setProxiesMap((prev) => {
         const existing = prev[nodeName];
         if (!existing) return prev;
@@ -293,7 +301,7 @@ export const ProxiesPage: React.FC = () => {
     e.stopPropagation();
     setTestingGroups((prev) => ({ ...prev, [groupName]: true }));
     try {
-      await api.testGroupDelay(groupName);
+      await api.testGroupDelay(groupName, latencyConfig.url, latencyConfig.timeout);
       await loadProxies();
       pushToast(`已完成「${groupName}」分组测速`, 'success');
     } catch (err) {
@@ -335,8 +343,15 @@ export const ProxiesPage: React.FC = () => {
               {glyph}
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-semibold leading-snug truncate">
-                {group.name}
+              <div className="flex items-center gap-1.5 min-w-0">
+                <div className="text-[15px] font-semibold leading-snug truncate">
+                  {group.name}
+                </div>
+                {features.showNodeDetails && group.all && (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--md-surface-low)] text-[var(--md-text-muted)] tabular-nums shrink-0">
+                    {group.all.length}
+                  </span>
+                )}
               </div>
               <div className="text-xs text-[var(--md-text-muted)] truncate mt-0.5">
                 {group.now || '—'}
@@ -435,16 +450,23 @@ export const ProxiesPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-[var(--md-text-muted)] truncate">
-                      {formatProxyTypeLabel(detail?.type)}
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[11px] text-[var(--md-text-muted)] truncate">
+                        {formatProxyTypeLabel(detail?.type)}
+                      </span>
+                      {features.showNodeDetails && detail?.udp && (
+                        <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--md-surface)] text-[var(--md-primary)] shrink-0">
+                          UDP
+                        </span>
+                      )}
+                    </div>
 
                     <button
                       onClick={(e) => void handleTestSingle(e, name)}
                       className={`inline-flex items-center justify-end text-xs font-semibold tabular-nums cursor-pointer hover:opacity-80 ${getPlainLatencyTextClass(
                         delay
                       )}`}
-                      title="点击测速"
+                      title={`点击测速 (${latencyConfig.url})`}
                     >
                       {isNodeTesting ? (
                         <Zap className="w-3.5 h-3.5 animate-pulse" />

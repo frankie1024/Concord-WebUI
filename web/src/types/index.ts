@@ -4,8 +4,89 @@ export type NavPage =
   | 'profiles'
   | 'connections'
   | 'rules'
+  | 'dns'
   | 'logs'
   | 'settings';
+
+export interface FeatureFlags {
+  trafficStats: boolean;
+  ipCheck: boolean;
+  dnsQuery: boolean;
+  closedConnections: boolean;
+  connectionGrouping: boolean;
+  autoUpdateProfiles: boolean;
+  showNodeDetails: boolean;
+  showCoreConsole: boolean;
+}
+
+export interface LatencyTestConfig {
+  url: string;
+  timeout: number;
+}
+
+export interface ServerSettings {
+  autoUpdateProfiles: boolean;
+  autoUpdateIntervalHours: number;
+  lastAutoUpdateAt: string | null;
+}
+
+export interface TrafficBucket {
+  download: number;
+  upload: number;
+  hits: number;
+}
+
+export interface TrafficAnalytics {
+  startedAt: string;
+  totalDownload: number;
+  totalUpload: number;
+  byHost: Record<string, TrafficBucket>;
+  byProxy: Record<string, TrafficBucket>;
+  byRule: Record<string, TrafficBucket>;
+}
+
+export interface ClosedConnection extends ActiveConnection {
+  closedAt: string;
+}
+
+export interface ExitIpInfo {
+  ip: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  isp?: string;
+  asn?: string;
+  viaProxy: boolean;
+}
+
+export interface SiteProbeResult {
+  name: string;
+  host: string;
+  ok: boolean;
+  latencyMs: number | null;
+  error?: string;
+}
+
+export interface NetCheckResponse {
+  checkedAt: string;
+  proxyPort: number | null;
+  viaProxy: boolean;
+  exitIp: ExitIpInfo | null;
+  probes: SiteProbeResult[];
+}
+
+export interface DnsAnswer {
+  name: string;
+  type: number;
+  TTL: number;
+  data: string;
+}
+
+export interface DnsQueryResponse {
+  Status: number;
+  Question?: { Name: string; Qtype: number; Qclass: number }[];
+  Answer?: DnsAnswer[];
+}
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type SeedColor = 'indigo' | 'sky' | 'teal' | 'violet' | 'rose' | 'amber';
@@ -182,6 +263,23 @@ export interface SubscriptionInfo {
   expire: number;
 }
 
+export type RuleOverrideMode = 'prepend' | 'append' | 'replace';
+
+export interface ProfileRuleOverrideItem {
+  id: string;
+  rule: string;
+  enabled: boolean;
+}
+
+export interface ProfileOverride {
+  enable: boolean;
+  ruleMode: RuleOverrideMode;
+  rules: ProfileRuleOverrideItem[];
+  yamlOverride?: string;
+  scriptEnabled?: boolean;
+  script?: string;
+}
+
 export interface ProfileMeta {
   id: string;
   name: string;
@@ -192,7 +290,20 @@ export interface ProfileMeta {
   size: number;
   proxyCount: number;
   ruleCount: number;
+  proxyGroups?: string[];
   subscriptionInfo?: SubscriptionInfo;
+  autoUpdate?: boolean;
+  autoUpdateDurationMinutes?: number;
+  override?: ProfileOverride;
+}
+
+export interface ProfileRuntimeResponse {
+  id: string;
+  name: string;
+  active: boolean;
+  hasOverride: boolean;
+  content: string;
+  validation?: ValidateResult;
 }
 
 export interface ValidateResult {

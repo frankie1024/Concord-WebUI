@@ -3,11 +3,16 @@ import type {
   ConcordVersion,
   ConnectionSettings,
   CoreStatus,
+  DnsQueryResponse,
+  NetCheckResponse,
   ProfileMeta,
+  ProfileOverride,
+  ProfileRuntimeResponse,
   ProxiesResponse,
   ProxyProvidersResponse,
   RuleProvidersResponse,
   RulesResponse,
+  ServerSettings,
   ValidateResult,
 } from '../types';
 
@@ -131,11 +136,38 @@ export class ApiClient {
     );
   }
 
-  importProfileUrl(url: string, name?: string, activate = false): Promise<{ profile: ProfileMeta }> {
+  getProfileRuntime(id: string): Promise<ProfileRuntimeResponse> {
+    return this.requestJson<ProfileRuntimeResponse>(
+      `/api/profiles/${encodeURIComponent(id)}/runtime`,
+      { headers: this.serverHeaders() }
+    );
+  }
+
+  previewProfileOverride(
+    id: string,
+    override: ProfileOverride,
+    validate = false
+  ): Promise<ProfileRuntimeResponse> {
+    return this.requestJson<ProfileRuntimeResponse>(
+      `/api/profiles/${encodeURIComponent(id)}/override/preview`,
+      {
+        method: 'POST',
+        headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ override, validate }),
+      }
+    );
+  }
+
+  importProfileUrl(
+    url: string,
+    name?: string,
+    activate = false,
+    options?: { autoUpdate?: boolean; autoUpdateDurationMinutes?: number }
+  ): Promise<{ profile: ProfileMeta }> {
     return this.requestJson<{ profile: ProfileMeta }>('/api/profiles/import-url', {
       method: 'POST',
       headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ url, name, activate }),
+      body: JSON.stringify({ url, name, activate, ...options }),
     });
   }
 
@@ -149,7 +181,14 @@ export class ApiClient {
 
   updateProfile(
     id: string,
-    patch: { name?: string; url?: string; content?: string }
+    patch: {
+      name?: string;
+      url?: string;
+      content?: string;
+      autoUpdate?: boolean;
+      autoUpdateDurationMinutes?: number;
+      override?: ProfileOverride;
+    }
   ): Promise<{ profile: ProfileMeta }> {
     return this.requestJson<{ profile: ProfileMeta }>(`/api/profiles/${encodeURIComponent(id)}`, {
       method: 'PUT',
@@ -175,6 +214,26 @@ export class ApiClient {
   deleteProfile(id: string): Promise<{ ok: boolean }> {
     return this.requestJson<{ ok: boolean }>(`/api/profiles/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: this.serverHeaders(),
+    });
+  }
+
+  getServerSettings(): Promise<ServerSettings> {
+    return this.requestJson<ServerSettings>('/api/settings', {
+      headers: this.serverHeaders(),
+    });
+  }
+
+  updateServerSettings(patch: Partial<ServerSettings>): Promise<ServerSettings> {
+    return this.requestJson<ServerSettings>('/api/settings', {
+      method: 'PUT',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(patch),
+    });
+  }
+
+  runNetCheck(): Promise<NetCheckResponse> {
+    return this.requestJson<NetCheckResponse>('/api/tools/netcheck', {
       headers: this.serverHeaders(),
     });
   }
@@ -290,6 +349,13 @@ export class ApiClient {
   flushFakeIpCache(): Promise<void> {
     return this.requestJson<void>(`${this.concordBaseUrl()}/cache/fakeip/flush`, {
       method: 'POST',
+      headers: this.concordHeaders(),
+    });
+  }
+
+  queryDns(name: string, type = 'A'): Promise<DnsQueryResponse> {
+    const qs = new URLSearchParams({ name: name.trim(), type });
+    return this.requestJson<DnsQueryResponse>(`${this.concordBaseUrl()}/dns/query?${qs}`, {
       headers: this.concordHeaders(),
     });
   }

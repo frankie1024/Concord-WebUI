@@ -109,6 +109,23 @@ export class ConcordManager {
     return this.activeSecret;
   }
 
+  getMixedPort(): number {
+    if (!fs.existsSync(this.configFilePath)) return 7890;
+    try {
+      const loaded = yaml.load(fs.readFileSync(this.configFilePath, 'utf-8'));
+      if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
+        const obj = loaded as Record<string, unknown>;
+        const candidate = Number(obj['mixed-port'] ?? obj['port']);
+        if (Number.isFinite(candidate) && candidate > 0) {
+          return candidate;
+        }
+      }
+    } catch {
+      // fallback
+    }
+    return 7890;
+  }
+
   isRunning(): boolean {
     return this.child !== null && !this.child.killed;
   }

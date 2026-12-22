@@ -1,14 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClient } from '../api/client';
 import type {
+  ActiveConnection,
+  ClosedConnection,
   ConcordConfig,
   ConcordVersion,
   ConnectionSettings,
   ConnectionsSnapshot,
   CoreStatus,
+  FeatureFlags,
+  LatencyTestConfig,
   NavPage,
   SeedColor,
+  ServerSettings,
   ThemeMode,
+  TrafficAnalytics,
+  TrafficBucket,
   TrafficTick,
 } from '../types';
 
@@ -27,6 +34,12 @@ interface AppContextValue {
   setSeedColor: (c: SeedColor) => void;
   connSettings: ConnectionSettings;
   setConnSettings: (next: ConnectionSettings) => void;
+  features: FeatureFlags;
+  setFeature: <K extends keyof FeatureFlags>(key: K, value: FeatureFlags[K]) => void;
+  latencyConfig: LatencyTestConfig;
+  setLatencyConfig: (next: LatencyTestConfig) => void;
+  serverSettings: ServerSettings | null;
+  updateServerSettings: (patch: Partial<ServerSettings>) => Promise<void>;
   api: ApiClient;
   coreStatus: CoreStatus | null;
   concordVersion: ConcordVersion | null;
@@ -36,6 +49,11 @@ interface AppContextValue {
   currentTraffic: TrafficTick;
   memoryInUse: number;
   connectionsSummary: { count: number; downloadTotal: number; uploadTotal: number };
+  liveConnections: ActiveConnection[];
+  closedConnections: ClosedConnection[];
+  clearClosedConnections: () => void;
+  trafficAnalytics: TrafficAnalytics;
+  resetTrafficAnalytics: () => void;
   refreshCoreState: () => Promise<void>;
   updateConcordConfig: (patch: Partial<ConcordConfig>) => Promise<void>;
   toasts: ToastMessage[];
@@ -50,11 +68,41 @@ const DEFAULT_CONN: ConnectionSettings = {
   webAuthToken: '',
 };
 
+export const DEFAULT_FEATURES: FeatureFlags = {
+  trafficStats: true,
+  ipCheck: true,
+  dnsQuery: true,
+  closedConnections: true,
+  connectionGrouping: true,
+  autoUpdateProfiles: false,
+  showNodeDetails: false,
+  showCoreConsole: false,
+};
+
+const DEFAULT_LATENCY: LatencyTestConfig = {
+  url: 'https://www.gstatic.com/generate_204',
+  timeout: 5000,
+};
+
 const STORAGE_KEYS = {
   theme: 'concord_web_theme',
   seed: 'concord_web_seed',
   conn: 'concord_web_conn',
+  features: 'concord_webui_features',
+  latency: 'concord_webui_latency',
+  analytics: 'concord_webui_analytics',
 };
+
+function createEmptyAnalytics(): TrafficAnalytics {
+  return {
+    startedAt: new Date().toISOString(),
+    totalDownload: 0,
+    totalUpload: 0,
+    byHost: {},
+    byProxy: {},
+    byRule: {},
+  };
+}
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
@@ -63,6 +111,15 @@ function readStorage<T>(key: string, fallback: T): T {
     return JSON.parse(raw) as T;
   } catch {
     return fallback;
+  }
+}
+
+function pruneBucketMap(map: Record<string, TrafficBucket>, maxEntries = 200): void {
+  const keys = Object.keys(map);
+  if (keys.length <= maxEntries) return;
+  keys.sort((a, b) => map[b].download + map[b].upload - (map[a].download + map[a].upload));
+  for (const k of keys.slice(maxEntries)) {
+    delete map[k];
   }
 }
 
@@ -80,7 +137,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ...DEFAULT_CONN,
     ...readStorage<Partial<ConnectionSettings>>(STORAGE_KEYS.conn, {}),
   }));
+  const [features, setFeaturesState] = useState<FeatureFlags>(() => ({
+    ...DEFAULT_FEATURES,
+    ...readStorage<Partial<FeatureFlags>>(STORAGE_KEYS.features, {}),
+  }));
+  const [latencyConfig, setLatencyConfigState] = useState<LatencyTestConfig>(() => ({
+    ...DEFAULT_LATENCY,
+    ...readStorage<Partial<LatencyTestConfig>>(STORAGE_KEYS.latency, {}),
+  }));
 
+  const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null);
   const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
   const [concordVersion, setConcordVersion] = useState<ConcordVersion | null>(null);
   const [concordConfig, setConcordConfig] = useState<ConcordConfig | null>(null);
@@ -96,9 +162,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     downloadTotal: 0,
     uploadTotal: 0,
   });
+  const [liveConnections, setLiveConnections] = useState<ActiveConnection[]>([]);
+  const [closedConnections, setClosedConnections] = useState<ClosedConnection[]>([]);
+  const [trafficAnalytics, setTrafficAnalytics] = useState<TrafficAnalytics>(() =>
+    readStorage<TrafficAnalytics>(STORAGE_KEYS.analytics, createEmptyAnalytics())
+  );
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(1);
+
+  const featuresRef = useRef(features);
+  featuresRef.current = features;
+
+  const prevConnsRef = useRef<Map<string, ActiveConnection>>(new Map());
+  const analyticsRef = useRef<TrafficAnalytics>(trafficAnalytics);
+  analyticsRef.current = trafficAnalytics;
+  const lastPersistRef = useRef<number>(0);
 
   const api = useMemo(() => new ApiClient(connSettings), [connSettings]);
 
@@ -115,6 +194,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setConnSettings = useCallback((next: ConnectionSettings) => {
     setConnSettingsState(next);
     localStorage.setItem(STORAGE_KEYS.conn, JSON.stringify(next));
+  }, []);
+
+  const setLatencyConfig = useCallback((next: LatencyTestConfig) => {
+    setLatencyConfigState(next);
+    localStorage.setItem(STORAGE_KEYS.latency, JSON.stringify(next));
+  }, []);
+
+  const updateServerSettings = useCallback(
+    async (patch: Partial<ServerSettings>) => {
+      const updated = await api.updateServerSettings(patch);
+      setServerSettings(updated);
+      setFeaturesState((prev) => {
+        const next = { ...prev, autoUpdateProfiles: updated.autoUpdateProfiles };
+        localStorage.setItem(STORAGE_KEYS.features, JSON.stringify(next));
+        return next;
+      });
+    },
+    [api]
+  );
+
+  const setFeature = useCallback(
+    <K extends keyof FeatureFlags>(key: K, value: FeatureFlags[K]) => {
+      setFeaturesState((prev) => {
+        const next = { ...prev, [key]: value };
+        localStorage.setItem(STORAGE_KEYS.features, JSON.stringify(next));
+        return next;
+      });
+      if (key === 'dnsQuery' && !value && page === 'dns') {
+        setPage('dashboard');
+      }
+      if (key === 'autoUpdateProfiles' && connSettings.mode === 'managed') {
+        void updateServerSettings({ autoUpdateProfiles: Boolean(value) }).catch(() => {
+          // handled gracefully if offline
+        });
+      }
+    },
+    [connSettings.mode, page, updateServerSettings]
+  );
+
+  const clearClosedConnections = useCallback(() => {
+    setClosedConnections([]);
+  }, []);
+
+  const resetTrafficAnalytics = useCallback(() => {
+    const fresh = createEmptyAnalytics();
+    analyticsRef.current = fresh;
+    setTrafficAnalytics(fresh);
+    localStorage.setItem(STORAGE_KEYS.analytics, JSON.stringify(fresh));
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -150,13 +277,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshCoreState = useCallback(async () => {
     if (connSettings.mode === 'managed') {
       try {
-        const status = await api.getSystemStatus();
+        const [status, srvSettings] = await Promise.all([
+          api.getSystemStatus(),
+          api.getServerSettings().catch(() => null),
+        ]);
         setCoreStatus(status);
+        if (srvSettings) {
+          setServerSettings(srvSettings);
+          setFeaturesState((prev) =>
+            prev.autoUpdateProfiles === srvSettings.autoUpdateProfiles
+              ? prev
+              : { ...prev, autoUpdateProfiles: srvSettings.autoUpdateProfiles }
+          );
+        }
       } catch {
         setCoreStatus(null);
       }
     } else {
       setCoreStatus(null);
+      setServerSettings(null);
     }
 
     try {
@@ -186,11 +325,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearInterval(timer);
   }, [refreshCoreState]);
 
-  // Live WebSocket streams (traffic, memory, connections summary) when Concord is reachable
+  // Live WebSocket streams (traffic, memory, connections + analytics + closed history)
   useEffect(() => {
     if (!concordConnected) {
       setCurrentTraffic({ up: 0, down: 0 });
       setMemoryInUse(0);
+      setLiveConnections([]);
+      prevConnsRef.current.clear();
       return;
     }
 
@@ -231,13 +372,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     connectWs('/connections', (data) => {
       const snap = data as ConnectionsSnapshot;
-      if (snap && Array.isArray(snap.connections)) {
-        setConnectionsSummary({
-          count: snap.connections.length,
-          downloadTotal: snap.downloadTotal || 0,
-          uploadTotal: snap.uploadTotal || 0,
-        });
+      if (!snap || !Array.isArray(snap.connections)) return;
+
+      const activeList = snap.connections;
+      setLiveConnections(activeList);
+      setConnectionsSummary({
+        count: activeList.length,
+        downloadTotal: snap.downloadTotal || 0,
+        uploadTotal: snap.uploadTotal || 0,
+      });
+
+      const currentMap = new Map<string, ActiveConnection>();
+      for (const c of activeList) {
+        currentMap.set(c.id, c);
       }
+
+      const prevMap = prevConnsRef.current;
+
+      // Track Closed Connections History (when enabled)
+      if (featuresRef.current.closedConnections && prevMap.size > 0) {
+        const newlyClosed: ClosedConnection[] = [];
+        const nowIso = new Date().toISOString();
+        for (const [id, oldConn] of prevMap.entries()) {
+          if (!currentMap.has(id)) {
+            newlyClosed.push({ ...oldConn, closedAt: nowIso });
+          }
+        }
+        if (newlyClosed.length > 0) {
+          setClosedConnections((prev) => [...newlyClosed, ...prev].slice(0, 250));
+        }
+      }
+
+      // Track Multi-Dimensional Traffic Analytics (when enabled)
+      if (featuresRef.current.trafficStats) {
+        let changed = false;
+        const nextAnalytics: TrafficAnalytics = {
+          ...analyticsRef.current,
+          byHost: { ...analyticsRef.current.byHost },
+          byProxy: { ...analyticsRef.current.byProxy },
+          byRule: { ...analyticsRef.current.byRule },
+        };
+
+        const addDelta = (
+          bucketMap: Record<string, TrafficBucket>,
+          key: string,
+          dDown: number,
+          dUp: number,
+          isNew: boolean
+        ) => {
+          const prev = bucketMap[key] || { download: 0, upload: 0, hits: 0 };
+          bucketMap[key] = {
+            download: prev.download + dDown,
+            upload: prev.upload + dUp,
+            hits: prev.hits + (isNew ? 1 : 0),
+          };
+        };
+
+        for (const c of activeList) {
+          const prev = prevMap.get(c.id);
+          const isNew = !prev;
+          const dDown = prev ? Math.max(0, c.download - prev.download) : c.download;
+          const dUp = prev ? Math.max(0, c.upload - prev.upload) : c.upload;
+          if (isNew || dDown > 0 || dUp > 0) {
+            changed = true;
+            nextAnalytics.totalDownload += dDown;
+            nextAnalytics.totalUpload += dUp;
+
+            const hostKey = c.metadata.host || c.metadata.destinationIP || 'unknown';
+            const proxyKey = c.chains?.[0] || 'DIRECT';
+            const ruleKey = c.rulePayload ? `${c.rule}(${c.rulePayload})` : c.rule || 'MATCH';
+
+            addDelta(nextAnalytics.byHost, hostKey, dDown, dUp, isNew);
+            addDelta(nextAnalytics.byProxy, proxyKey, dDown, dUp, isNew);
+            addDelta(nextAnalytics.byRule, ruleKey, dDown, dUp, isNew);
+          }
+        }
+
+        if (changed) {
+          pruneBucketMap(nextAnalytics.byHost, 180);
+          pruneBucketMap(nextAnalytics.byProxy, 80);
+          pruneBucketMap(nextAnalytics.byRule, 120);
+          analyticsRef.current = nextAnalytics;
+          setTrafficAnalytics(nextAnalytics);
+
+          const now = Date.now();
+          if (now - lastPersistRef.current > 5000) {
+            lastPersistRef.current = now;
+            try {
+              localStorage.setItem(STORAGE_KEYS.analytics, JSON.stringify(nextAnalytics));
+            } catch {
+              // ignore quota errors
+            }
+          }
+        }
+      }
+
+      prevConnsRef.current = currentMap;
     });
 
     return () => {
@@ -261,6 +491,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSeedColor,
     connSettings,
     setConnSettings,
+    features,
+    setFeature,
+    latencyConfig,
+    setLatencyConfig,
+    serverSettings,
+    updateServerSettings,
     api,
     coreStatus,
     concordVersion,
@@ -270,6 +506,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentTraffic,
     memoryInUse,
     connectionsSummary,
+    liveConnections,
+    closedConnections,
+    clearClosedConnections,
+    trafficAnalytics,
+    resetTrafficAnalytics,
     refreshCoreState,
     updateConcordConfig,
     toasts,

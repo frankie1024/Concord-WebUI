@@ -3,6 +3,7 @@ import { Layout } from './components/Layout';
 import { ToastContainer } from './components/Toast';
 import { ConnectionsPage } from './pages/Connections';
 import { DashboardPage } from './pages/Dashboard';
+import { DnsQueryPage } from './pages/DnsQuery';
 import { LogsPage } from './pages/Logs';
 import { ProfilesPage } from './pages/Profiles';
 import { ProxiesPage } from './pages/Proxies';
@@ -24,6 +25,8 @@ const PageRouter: React.FC = () => {
       return <ConnectionsPage />;
     case 'rules':
       return <RulesPage />;
+    case 'dns':
+      return <DnsQueryPage />;
     case 'logs':
       return <LogsPage />;
     case 'settings':

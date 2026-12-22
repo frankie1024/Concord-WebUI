@@ -6,6 +6,8 @@ import { loadConfig } from './config.js';
 import { ConcordManager } from './concord.js';
 import { ProfileStore } from './profiles.js';
 import { attachConcordWsProxy, createConcordHttpProxy } from './proxy.js';
+import { SettingsStore } from './settings.js';
+import { runNetCheck } from './tools.js';
 
 async function main() {
   const cfg = loadConfig();
@@ -15,6 +17,7 @@ async function main() {
   await concord.init();
 
   const profiles = new ProfileStore(cfg, concord);
+  const settingsStore = new SettingsStore(cfg, profiles);
 
   if (cfg.autoStart && concord.getStatus().binaryAvailable) {
     await concord.start();
@@ -106,10 +109,63 @@ async function main() {
     }
   });
 
+  app.get('/api/profiles/:id/runtime', (req, res) => {
+    try {
+      const runtime = profiles.getRuntimeContent(req.params.id);
+      res.json({ id: req.params.id, ...runtime });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/profiles/:id/override/preview', async (req, res) => {
+    try {
+      const { override, validate } = req.body || {};
+      const runtime = profiles.getRuntimeContent(req.params.id, override);
+      const validation = validate ? await concord.validateConfig(runtime.content) : undefined;
+      res.json({ id: req.params.id, ...runtime, validation });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/profiles/:id/export', (req, res) => {
+    try {
+      const meta = profiles.getById(req.params.id);
+      if (!meta) {
+        res.status(404).json({ error: 'Profile not found' });
+        return;
+      }
+      const kind = req.query.kind === 'runtime' ? 'runtime' : 'raw';
+      const content =
+        kind === 'runtime'
+          ? profiles.getRuntimeContent(req.params.id).content
+          : profiles.getContent(req.params.id);
+      const safeBase = (meta.name || meta.id).replace(/[\\/:*?"<>|]+/g, '_').trim() || meta.id;
+      const filename = kind === 'runtime' ? `${safeBase}.runtime.yaml` : `${safeBase}.yaml`;
+      res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${filename.replace(/[^\x20-\x7E]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+      );
+      res.send(content);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/profiles/import-url', async (req, res) => {
     try {
-      const { url, name, activate } = req.body || {};
-      const created = await profiles.importFromUrl(String(url || ''), typeof name === 'string' ? name : undefined);
+      const { url, name, activate, autoUpdate, autoUpdateDurationMinutes } = req.body || {};
+      const created = await profiles.importFromUrl(
+        String(url || ''),
+        typeof name === 'string' ? name : undefined,
+        {
+          autoUpdate: typeof autoUpdate === 'boolean' ? autoUpdate : undefined,
+          autoUpdateDurationMinutes:
+            typeof autoUpdateDurationMinutes === 'number' ? autoUpdateDurationMinutes : undefined,
+        }
+      );
       if (activate) {
         await profiles.activate(created.id);
       }
@@ -134,8 +190,15 @@ async function main() {
 
   app.put('/api/profiles/:id', async (req, res) => {
     try {
-      const { name, url, content } = req.body || {};
-      const updated = await profiles.update(req.params.id, { name, url, content });
+      const { name, url, content, autoUpdate, autoUpdateDurationMinutes, override } = req.body || {};
+      const updated = await profiles.update(req.params.id, {
+        name,
+        url,
+        content,
+        autoUpdate,
+        autoUpdateDurationMinutes,
+        override,
+      });
       res.json({ profile: updated });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -169,6 +232,30 @@ async function main() {
     }
   });
 
+  // Server-side feature settings (e.g. auto-update subscriptions scheduler)
+  app.get('/api/settings', (_req, res) => {
+    res.json(settingsStore.get());
+  });
+
+  app.put('/api/settings', (req, res) => {
+    try {
+      const updated = settingsStore.update(req.body || {});
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Network & Exit IP connectivity probe (via Concord local proxy)
+  app.get('/api/tools/netcheck', async (_req, res) => {
+    try {
+      const result = await runNetCheck(concord);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // Reverse proxy to Concord REST API (/api/concord/*)
   app.use('/api/concord', createConcordHttpProxy(concord));
 
@@ -198,6 +285,8 @@ async function main() {
 
   const shutdown = async (signal: string) => {
     console.log(`[concord-webui] Received ${signal}, shutting down...`);
+    profiles.stop();
+    settingsStore.stop();
     await concord.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();

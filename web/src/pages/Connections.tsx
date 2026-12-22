@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Layers,
   Pause,
   Play,
   Search,
@@ -9,48 +10,61 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../store/appStore';
-import type { ActiveConnection, ConnectionsSnapshot } from '../types';
+import type { ActiveConnection, ClosedConnection } from '../types';
 import { formatBytes } from '../utils/format';
 
-export const ConnectionsPage: React.FC = () => {
-  const { api, concordConnected, pushToast } = useApp();
-  const [snapshot, setSnapshot] = useState<ConnectionsSnapshot>({
-    downloadTotal: 0,
-    uploadTotal: 0,
-    connections: [],
-  });
-  const [paused, setPaused] = useState(false);
-  const [search, setSearch] = useState('');
-  const [selectedConn, setSelectedConn] = useState<ActiveConnection | null>(null);
+type ConnTab = 'active' | 'closed';
+type GroupMode = 'list' | 'host' | 'proxy';
 
-  useEffect(() => {
-    if (!concordConnected) return;
-    let closed = false;
-    const ws = new WebSocket(api.buildConcordWsUrl('/connections'));
-    ws.onmessage = (evt) => {
-      if (closed || paused) return;
-      try {
-        const data = JSON.parse(String(evt.data)) as ConnectionsSnapshot;
-        if (data && Array.isArray(data.connections)) {
-          setSnapshot(data);
-        }
-      } catch {
-        // ignore
-      }
-    };
-    return () => {
-      closed = true;
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-    };
-  }, [api, concordConnected, paused]);
+interface GroupedRow {
+  key: string;
+  count: number;
+  download: number;
+  upload: number;
+  sampleChains: string;
+  sampleRule: string;
+}
+
+export const ConnectionsPage: React.FC = () => {
+  const {
+    api,
+    concordConnected,
+    features,
+    liveConnections,
+    connectionsSummary,
+    closedConnections,
+    clearClosedConnections,
+    pushToast,
+  } = useApp();
+
+  const [tab, setTab] = useState<ConnTab>('active');
+  const [groupMode, setGroupMode] = useState<GroupMode>('list');
+  const [paused, setPaused] = useState(false);
+  const [frozenList, setFrozenList] = useState<ActiveConnection[] | null>(null);
+  const [search, setSearch] = useState('');
+  const [selectedConn, setSelectedConn] = useState<ActiveConnection | ClosedConnection | null>(null);
+
+  const effectiveTab: ConnTab = features.closedConnections ? tab : 'active';
+  const effectiveGroupMode: GroupMode = features.connectionGrouping ? groupMode : 'list';
+
+  const sourceList: (ActiveConnection | ClosedConnection)[] = useMemo(() => {
+    if (effectiveTab === 'closed') return closedConnections;
+    return paused && frozenList ? frozenList : liveConnections;
+  }, [effectiveTab, closedConnections, paused, frozenList, liveConnections]);
+
+  const togglePause = () => {
+    if (!paused) {
+      setFrozenList([...liveConnections]);
+      setPaused(true);
+    } else {
+      setFrozenList(null);
+      setPaused(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = [...(snapshot.connections || [])];
+    const list = [...sourceList];
     list.sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime());
     if (!q) return list;
     return list.filter((c) => {
@@ -65,7 +79,34 @@ export const ConnectionsPage: React.FC = () => {
         c.metadata.sourceIP.toLowerCase().includes(q)
       );
     });
-  }, [snapshot.connections, search]);
+  }, [sourceList, search]);
+
+  const groupedRows = useMemo<GroupedRow[]>(() => {
+    if (effectiveGroupMode === 'list') return [];
+    const map = new Map<string, GroupedRow>();
+    for (const c of filtered) {
+      const key =
+        effectiveGroupMode === 'host'
+          ? c.metadata.host || c.metadata.destinationIP || 'unknown'
+          : c.chains?.[0] || 'DIRECT';
+      const prev = map.get(key);
+      if (prev) {
+        prev.count += 1;
+        prev.download += c.download;
+        prev.upload += c.upload;
+      } else {
+        map.set(key, {
+          key,
+          count: 1,
+          download: c.download,
+          upload: c.upload,
+          sampleChains: [...(c.chains || [])].reverse().join(' → ') || 'DIRECT',
+          sampleRule: c.rulePayload ? `${c.rule}(${c.rulePayload})` : c.rule,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.download + b.upload - (a.download + a.upload));
+  }, [filtered, effectiveGroupMode]);
 
   const handleCloseOne = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
@@ -101,49 +142,143 @@ export const ConnectionsPage: React.FC = () => {
     <div className="space-y-4">
       {/* Toolbar */}
       <div className="md-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-1 min-w-[200px] max-w-md items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
-          <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="过滤域名、IP、进程、规则或出站链..."
-            className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
-          />
+        <div className="flex items-center gap-2 flex-wrap">
+          {features.closedConnections && (
+            <div className="flex items-center gap-0.5 p-1 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
+              <button
+                onClick={() => setTab('active')}
+                className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all"
+                style={
+                  effectiveTab === 'active'
+                    ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                    : { color: 'var(--md-text-muted)' }
+                }
+              >
+                活跃 ({liveConnections.length})
+              </button>
+              <button
+                onClick={() => setTab('closed')}
+                className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all"
+                style={
+                  effectiveTab === 'closed'
+                    ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                    : { color: 'var(--md-text-muted)' }
+                }
+              >
+                已关闭 ({closedConnections.length})
+              </button>
+            </div>
+          )}
+
+          {features.connectionGrouping && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-xs">
+              <Layers className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
+              <select
+                value={effectiveGroupMode}
+                onChange={(e) => setGroupMode(e.target.value as GroupMode)}
+                className="bg-transparent outline-none cursor-pointer"
+              >
+                <option value="list">明细列表</option>
+                <option value="host">按域名聚合</option>
+                <option value="proxy">按节点聚合</option>
+              </select>
+            </div>
+          )}
+
+          <div className="flex min-w-[190px] items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
+            <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="过滤域名、IP、进程、规则..."
+              className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-3 text-xs tabular-nums flex-wrap">
           <span className="text-[var(--md-text-muted)]">
-            连接 <strong className="text-[var(--md-text)]">{filtered.length}</strong>
+            ↓ <strong className="text-[var(--md-primary)]">{formatBytes(connectionsSummary.downloadTotal)}</strong>
           </span>
           <span className="text-[var(--md-text-muted)]">
-            ↓ <strong className="text-[var(--md-primary)]">{formatBytes(snapshot.downloadTotal)}</strong>
-          </span>
-          <span className="text-[var(--md-text-muted)]">
-            ↑ <strong className="text-emerald-600 dark:text-emerald-400">{formatBytes(snapshot.uploadTotal)}</strong>
+            ↑ <strong className="text-emerald-600 dark:text-emerald-400">{formatBytes(connectionsSummary.uploadTotal)}</strong>
           </span>
 
-          <button
-            onClick={() => setPaused((p) => !p)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer"
-          >
-            {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-            {paused ? '继续' : '暂停'}
-          </button>
+          {effectiveTab === 'active' ? (
+            <>
+              <button
+                onClick={togglePause}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer"
+              >
+                {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                {paused ? '继续' : '暂停'}
+              </button>
 
-          <button
-            onClick={() => void handleCloseAll()}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-500/12 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            断开全部
-          </button>
+              <button
+                onClick={() => void handleCloseAll()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-500/12 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                断开全部
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={clearClosedConnections}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              清空历史
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Connections List */}
+      {/* Grouped View OR Detailed List */}
       <div className="md-card overflow-hidden">
-        {filtered.length === 0 ? (
-          <div className="p-10 text-center text-sm text-[var(--md-text-muted)]">暂无匹配的活跃连接</div>
+        {effectiveGroupMode !== 'list' ? (
+          groupedRows.length === 0 ? (
+            <div className="p-10 text-center text-sm text-[var(--md-text-muted)]">暂无可聚合的连接数据</div>
+          ) : (
+            <div className="divide-y divide-[var(--md-outline-variant)]">
+              {groupedRows.map((row) => (
+                <div
+                  key={row.key}
+                  onClick={() => {
+                    setSearch(row.key);
+                    setGroupMode('list');
+                  }}
+                  className="px-4 py-3 hover:bg-[var(--md-surface-low)] transition-colors flex items-center justify-between gap-4 cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--md-primary-container)',
+                          color: 'var(--md-on-primary-container)',
+                        }}
+                      >
+                        {row.count} 条
+                      </span>
+                      <span className="text-sm font-semibold truncate">{row.key}</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--md-text-muted)] truncate">
+                      {effectiveGroupMode === 'host' ? row.sampleChains : row.sampleRule}
+                    </div>
+                  </div>
+                  <div className="text-right text-[11px] tabular-nums shrink-0">
+                    <div className="font-semibold">↓ {formatBytes(row.download)}</div>
+                    <div className="text-[var(--md-text-muted)]">↑ {formatBytes(row.upload)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        ) : filtered.length === 0 ? (
+          <div className="p-10 text-center text-sm text-[var(--md-text-muted)]">
+            {effectiveTab === 'closed' ? '暂无已关闭连接历史' : '暂无匹配的活跃连接'}
+          </div>
         ) : (
           <div className="divide-y divide-[var(--md-outline-variant)]">
             {filtered.map((conn) => {
@@ -151,10 +286,11 @@ export const ConnectionsPage: React.FC = () => {
                 ? `${conn.metadata.host}:${conn.metadata.destinationPort}`
                 : `${conn.metadata.destinationIP}:${conn.metadata.destinationPort}`;
               const chain = [...(conn.chains || [])].reverse().join(' → ');
+              const isClosed = 'closedAt' in conn;
 
               return (
                 <div
-                  key={conn.id}
+                  key={`${conn.id}-${isClosed ? conn.closedAt : 'live'}`}
                   onClick={() => setSelectedConn(conn)}
                   className="px-4 py-3 hover:bg-[var(--md-surface-low)] transition-colors flex items-center justify-between gap-4 cursor-pointer"
                 >
@@ -178,6 +314,12 @@ export const ConnectionsPage: React.FC = () => {
                           <span>{conn.metadata.process}</span>
                         </>
                       )}
+                      {isClosed && (
+                        <>
+                          <span>·</span>
+                          <span>关闭于 {new Date(conn.closedAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -186,13 +328,15 @@ export const ConnectionsPage: React.FC = () => {
                       <div className="font-medium">↓ {formatBytes(conn.download)}</div>
                       <div className="text-[var(--md-text-muted)]">↑ {formatBytes(conn.upload)}</div>
                     </div>
-                    <button
-                      onClick={(e) => void handleCloseOne(e, conn.id)}
-                      className="p-1.5 rounded-full hover:bg-rose-500/15 hover:text-rose-500 text-[var(--md-text-muted)] cursor-pointer"
-                      title="断开该连接"
-                    >
-                      <XCircle className="w-4 h-4" />
-                    </button>
+                    {!isClosed && (
+                      <button
+                        onClick={(e) => void handleCloseOne(e, conn.id)}
+                        className="p-1.5 rounded-full hover:bg-rose-500/15 hover:text-rose-500 text-[var(--md-text-muted)] cursor-pointer"
+                        title="断开该连接"
+                      >
+                        <XCircle className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -233,6 +377,9 @@ export const ConnectionsPage: React.FC = () => {
                 ['进程', selectedConn.metadata.processPath || selectedConn.metadata.process || '—'],
                 ['下载 / 上传', `${formatBytes(selectedConn.download)} / ${formatBytes(selectedConn.upload)}`],
                 ['建立时间', new Date(selectedConn.start).toLocaleString('zh-CN')],
+                ...('closedAt' in selectedConn
+                  ? [['关闭时间', new Date(selectedConn.closedAt).toLocaleString('zh-CN')]]
+                  : []),
               ].map(([k, v]) => (
                 <div key={k} className="rounded-2xl bg-[var(--md-surface-low)] px-3.5 py-2.5">
                   <div className="text-[10px] text-[var(--md-text-muted)]">{k}</div>

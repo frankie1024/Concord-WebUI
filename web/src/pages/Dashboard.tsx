@@ -14,7 +14,9 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react';
+import { NetCheckCard } from '../components/NetCheckCard';
 import { SparklineChart } from '../components/SparklineChart';
+import { TrafficStatsCard } from '../components/TrafficStatsCard';
 import { useApp } from '../store/appStore';
 import { formatBytes, formatSpeed, formatUptime } from '../utils/format';
 
@@ -32,6 +34,7 @@ export const DashboardPage: React.FC = () => {
     concordConfig,
     concordConnected,
     connSettings,
+    features,
     trafficHistory,
     currentTraffic,
     memoryInUse,
@@ -430,8 +433,15 @@ export const DashboardPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Optional Managed Process Console Snippet (helpful when troubleshooting startup) */}
-      {connSettings.mode === 'managed' && coreStatus && coreStatus.recentOutput.length > 0 && (
+      {/* Optional Feature Modules (independently controlled in Settings) */}
+      {features.trafficStats && <TrafficStatsCard />}
+      {features.ipCheck && <NetCheckCard />}
+
+      {/* Optional Managed Process Console Snippet */}
+      {features.showCoreConsole &&
+        connSettings.mode === 'managed' &&
+        coreStatus &&
+        coreStatus.recentOutput.length > 0 && (
         <section className="md-card p-5">
           <div className="flex items-center justify-between mb-2.5">
             <h2 className="text-sm font-semibold flex items-center gap-2">
