@@ -7,21 +7,213 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Weekly rebuild to pick up the latest Concord Rust core release
-    - cron: '0 4 * * 1'
+    # Check upstream concord-net/concord every 2 hours; rebuild only when a new release/asset is detected
+    - cron: '17 */2 * * *'
   workflow_dispatch:
     inputs:
       concord_version:
-        description: 'Concord release tag (e.g. latest or v0.1.0)'
+        description: 'Concord release tag (e.g. latest or v0.1.1+3)'
         required: false
         default: 'latest'
+        type: string
+      force_build:
+        description: 'Force rebuild even if GHCR latest already matches upstream Concord'
+        required: false
+        default: true
+        type: boolean
+      image_tag:
+        description: 'Optional extra Docker image tag (e.g. 0.1.2)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  check-upstream:
+    name: Check upstream Concord release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      reason: ${{ steps.check.outputs.reason }}
+      concord_tag: ${{ steps.check.outputs.concord_tag }}
+      concord_docker_tag: ${{ steps.check.outputs.concord_docker_tag }}
+      concord_published_at: ${{ steps.check.outputs.concord_published_at }}
+      concord_release_url: ${{ steps.check.outputs.concord_release_url }}
+      concord_assets_fingerprint: ${{ steps.check.outputs.concord_assets_fingerprint }}
+      current_concord_tag: ${{ steps.check.outputs.current_concord_tag }}
+
+    steps:
+      - name: Resolve upstream Concord release and compare with GHCR
+        id: check
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CONCORD_VERSION: ${{ github.event.inputs.concord_version }}
+          INPUT_FORCE_BUILD: ${{ github.event.inputs.force_build }}
+        run: |
+          set -euo pipefail
+
+          REQ_VERSION="${INPUT_CONCORD_VERSION:-latest}"
+          FORCE_BUILD="${INPUT_FORCE_BUILD:-false}"
+
+          if [ "${REQ_VERSION}" = "latest" ]; then
+            API_URL="https://api.github.com/repos/concord-net/concord/releases/latest"
+          else
+            ENCODED_VERSION="$(printf '%s' "${REQ_VERSION}" | jq -sRr @uri)"
+            API_URL="https://api.github.com/repos/concord-net/concord/releases/tags/${ENCODED_VERSION}"
+          fi
+
+          RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            "${API_URL}")"
+
+          CONCORD_TAG="$(printf '%s' "${RELEASE_JSON}" | jq -r '.tag_name // empty')"
+          CONCORD_PUBLISHED_AT="$(printf '%s' "${RELEASE_JSON}" | jq -r '.published_at // empty')"
+          CONCORD_RELEASE_URL="$(printf '%s' "${RELEASE_JSON}" | jq -r '.html_url // empty')"
+
+          if [ -z "${CONCORD_TAG}" ]; then
+            echo "::error::Failed to resolve Concord release tag from ${API_URL}"
+            exit 1
+          fi
+
+          # Docker tags disallow '+' (e.g. v0.1.1+3 -> v0.1.1-3)
+          CONCORD_DOCKER_TAG="$(printf '%s' "${CONCORD_TAG}" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^[.-]+//; s/-+$//')"
+
+          AMD64_JSON="$(printf '%s' "${RELEASE_JSON}" | jq -c '[.assets[] | select((.name | endswith("x86_64-unknown-linux-gnu")) and ((.state // "uploaded") == "uploaded"))] | first // empty')"
+          ARM64_JSON="$(printf '%s' "${RELEASE_JSON}" | jq -c '[.assets[] | select((.name | endswith("aarch64-unknown-linux-gnu")) and ((.state // "uploaded") == "uploaded"))] | first // empty')"
+
+          if [ -z "${AMD64_JSON}" ] || [ -z "${ARM64_JSON}" ]; then
+            if [ "${EVENT_NAME}" = "schedule" ]; then
+              echo "Upstream release ${CONCORD_TAG} does not have both linux amd64/arm64 binaries uploaded yet; will retry on next schedule."
+              {
+                echo "should_build=false"
+                echo "reason=assets-pending"
+                echo "concord_tag=${CONCORD_TAG}"
+                echo "concord_docker_tag=${CONCORD_DOCKER_TAG}"
+                echo "concord_published_at=${CONCORD_PUBLISHED_AT}"
+                echo "concord_release_url=${CONCORD_RELEASE_URL}"
+                echo "concord_assets_fingerprint="
+                echo "current_concord_tag=unknown"
+              } >> "${GITHUB_OUTPUT}"
+              {
+                echo "### Upstream Concord Check"
+                echo "- Upstream release: [\`${CONCORD_TAG}\`](${CONCORD_RELEASE_URL}) (published: \`${CONCORD_PUBLISHED_AT}\`)"
+                echo "- Decision: **Skip** (\`assets-pending\`) — Linux \`amd64\` / \`arm64\` binaries are not both uploaded yet."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+            echo "::error::Concord release ${CONCORD_TAG} is missing required linux amd64/arm64 binaries."
+            exit 1
+          fi
+
+          AMD64_FP="$(printf '%s' "${AMD64_JSON}" | jq -r '"\(.id):\(.digest // .updated_at // .size)"')"
+          ARM64_FP="$(printf '%s' "${ARM64_JSON}" | jq -r '"\(.id):\(.digest // .updated_at // .size)"')"
+          ASSETS_FP="amd64=${AMD64_FP},arm64=${ARM64_FP}"
+
+          # Inspect the currently published GHCR :latest image OCI labels
+          IMAGE_REPO="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          CURRENT_TAG=""
+          CURRENT_FP=""
+
+          GHCR_TOKEN="$(curl -fsSL -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE_REPO}:pull" 2>/dev/null \
+            | jq -r '.token // empty' || true)"
+          if [ -z "${GHCR_TOKEN}" ]; then
+            GHCR_TOKEN="$(curl -fsSL \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE_REPO}:pull" 2>/dev/null \
+              | jq -r '.token // empty' || true)"
+          fi
+
+          if [ -n "${GHCR_TOKEN}" ]; then
+            INDEX_JSON="$(curl -fsSL \
+              -H "Authorization: Bearer ${GHCR_TOKEN}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${IMAGE_REPO}/manifests/latest" 2>/dev/null || true)"
+
+            if [ -n "${INDEX_JSON}" ]; then
+              CONFIG_DIGEST="$(printf '%s' "${INDEX_JSON}" | jq -r '.config.digest // empty')"
+              if [ -z "${CONFIG_DIGEST}" ]; then
+                PLATFORM_DIGEST="$(printf '%s' "${INDEX_JSON}" | jq -r '
+                  ([.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest] | first)
+                  // ([.manifests[]? | select(.platform.os == "linux") | .digest] | first)
+                  // empty
+                ')"
+                if [ -n "${PLATFORM_DIGEST}" ]; then
+                  MANIFEST_JSON="$(curl -fsSL \
+                    -H "Authorization: Bearer ${GHCR_TOKEN}" \
+                    -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+                    "https://ghcr.io/v2/${IMAGE_REPO}/manifests/${PLATFORM_DIGEST}" 2>/dev/null || true)"
+                  CONFIG_DIGEST="$(printf '%s' "${MANIFEST_JSON}" | jq -r '.config.digest // empty')"
+                fi
+              fi
+
+              if [ -n "${CONFIG_DIGEST}" ]; then
+                CONFIG_JSON="$(curl -fsSL \
+                  -H "Authorization: Bearer ${GHCR_TOKEN}" \
+                  "https://ghcr.io/v2/${IMAGE_REPO}/blobs/${CONFIG_DIGEST}" 2>/dev/null || true)"
+                CURRENT_TAG="$(printf '%s' "${CONFIG_JSON}" | jq -r '.config.Labels["org.concord.version"]? // empty')"
+                CURRENT_FP="$(printf '%s' "${CONFIG_JSON}" | jq -r '.config.Labels["org.concord.assets_fingerprint"]? // empty')"
+              fi
+            fi
+          fi
+
+          SHOULD_BUILD="true"
+          REASON="git-${EVENT_NAME}"
+
+          if [ "${EVENT_NAME}" = "schedule" ] || { [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${FORCE_BUILD}" != "true" ]; }; then
+            if [ "${CURRENT_TAG}" = "${CONCORD_TAG}" ] && [ "${CURRENT_FP}" = "${ASSETS_FP}" ]; then
+              SHOULD_BUILD="false"
+              REASON="up-to-date"
+            else
+              SHOULD_BUILD="true"
+              REASON="upstream-updated"
+            fi
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            SHOULD_BUILD="true"
+            REASON="manual-force"
+          fi
+
+          echo "Upstream Concord: ${CONCORD_TAG} (${CONCORD_PUBLISHED_AT})"
+          echo "Published GHCR :latest Concord: ${CURRENT_TAG:-none}"
+          echo "Decision: should_build=${SHOULD_BUILD} (${REASON})"
+
+          {
+            echo "should_build=${SHOULD_BUILD}"
+            echo "reason=${REASON}"
+            echo "concord_tag=${CONCORD_TAG}"
+            echo "concord_docker_tag=${CONCORD_DOCKER_TAG}"
+            echo "concord_published_at=${CONCORD_PUBLISHED_AT}"
+            echo "concord_release_url=${CONCORD_RELEASE_URL}"
+            echo "concord_assets_fingerprint=${ASSETS_FP}"
+            echo "current_concord_tag=${CURRENT_TAG:-none}"
+          } >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Upstream Concord Check"
+            echo "- Upstream release: [\`${CONCORD_TAG}\`](${CONCORD_RELEASE_URL}) (published: \`${CONCORD_PUBLISHED_AT}\`)"
+            echo "- Current GHCR \`:latest\` Concord: \`${CURRENT_TAG:-none}\`"
+            echo "- Decision: **${SHOULD_BUILD}** (\`${REASON}\`)"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
   build-and-push:
+    name: Build and push multi-arch image
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,20 +237,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+            ${{ (github.event_name != 'pull_request' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '') && format('{0}/concord-webui', secrets.DOCKERHUB_USERNAME) || '' }}
           tags: |
             type=ref,event=branch
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ github.event.inputs.image_tag }},enable=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.image_tag != '' }}
+            type=raw,value=concord-${{ needs.check-upstream.outputs.concord_docker_tag }},enable={{is_default_branch}}
             type=sha,prefix=sha-
 
       - name: Build and push multi-arch image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -67,8 +271,34 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            CONCORD_VERSION=${{ github.event.inputs.concord_version || 'latest' }}
+            CONCORD_VERSION=${{ needs.check-upstream.outputs.concord_tag }}
+            CONCORD_PUBLISHED_AT=${{ needs.check-upstream.outputs.concord_published_at }}
+            CONCORD_ASSETS_FINGERPRINT=${{ needs.check-upstream.outputs.concord_assets_fingerprint }}
+            CONCORD_RELEASE_URL=${{ needs.check-upstream.outputs.concord_release_url }}
           secrets: |
             "github_token=${{ secrets.GITHUB_TOKEN }}"
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Write build summary
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          CONCORD_TAG: ${{ needs.check-upstream.outputs.concord_tag }}
+          CONCORD_RELEASE_URL: ${{ needs.check-upstream.outputs.concord_release_url }}
+          CONCORD_PUBLISHED_AT: ${{ needs.check-upstream.outputs.concord_published_at }}
+          PREVIOUS_TAG: ${{ needs.check-upstream.outputs.current_concord_tag }}
+          REASON: ${{ needs.check-upstream.outputs.reason }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### Published Docker Image"
+            echo "- Trigger reason: \`${REASON}\`"
+            echo "- Concord core: [\`${CONCORD_TAG}\`](${CONCORD_RELEASE_URL}) (previous: \`${PREVIOUS_TAG}\`, published: \`${CONCORD_PUBLISHED_AT}\`)"
+            echo "- Digest: \`${IMAGE_DIGEST}\`"
+            echo "- Tags:"
+            while IFS= read -r tag; do
+              [ -n "${tag}" ] && echo "  - \`${tag}\`"
+            done <<< "${TAGS}"
+          } >> "${GITHUB_STEP_SUMMARY}"

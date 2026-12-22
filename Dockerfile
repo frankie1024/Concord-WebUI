@@ -17,10 +17,12 @@ RUN npm run build && npm prune --omit=dev
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS concord-fetcher
 ARG TARGETARCH
 ARG CONCORD_VERSION=latest
+ARG CONCORD_ASSETS_FINGERPRINT=""
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=github_token \
-    set -eux; \
+    set -eu; \
+    echo "Fetching Concord (${CONCORD_VERSION}, arch=${TARGETARCH}, fp=${CONCORD_ASSETS_FINGERPRINT:-none})"; \
     case "${TARGETARCH}" in \
       amd64) ARCH="x86_64" ;; \
       arm64) ARCH="aarch64" ;; \
@@ -29,18 +31,49 @@ RUN --mount=type=secret,id=github_token \
     if [ "${CONCORD_VERSION}" = "latest" ]; then \
       API_URL="https://api.github.com/repos/concord-net/concord/releases/latest"; \
     else \
-      API_URL="https://api.github.com/repos/concord-net/concord/releases/tags/${CONCORD_VERSION}"; \
+      ENCODED_VERSION="$(printf '%s' "${CONCORD_VERSION}" | jq -sRr @uri)"; \
+      API_URL="https://api.github.com/repos/concord-net/concord/releases/tags/${ENCODED_VERSION}"; \
     fi; \
     if [ -f /run/secrets/github_token ] && [ -s /run/secrets/github_token ]; then \
-      RELEASE_JSON="$(curl -fsSL -H "Authorization: Bearer $(cat /run/secrets/github_token)" "${API_URL}")"; \
+      RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        -H "Authorization: Bearer $(cat /run/secrets/github_token)" \
+        "${API_URL}")"; \
     else \
-      RELEASE_JSON="$(curl -fsSL "${API_URL}")"; \
+      RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "${API_URL}")"; \
     fi; \
-    BIN_URL="$(printf '%s' "${RELEASE_JSON}" | jq -r ".assets[] | select(.name | endswith(\"${ARCH}-unknown-linux-gnu\")) | .browser_download_url" | head -n 1)"; \
+    ASSET_JSON="$(printf '%s' "${RELEASE_JSON}" | jq -ce --arg suffix "${ARCH}-unknown-linux-gnu" '[.assets[] | select(.name | endswith($suffix))] | first // empty')"; \
+    ASSET_NAME="$(printf '%s' "${ASSET_JSON}" | jq -r '.name')"; \
+    BIN_URL="$(printf '%s' "${ASSET_JSON}" | jq -r '.browser_download_url')"; \
+    ASSET_DIGEST="$(printf '%s' "${ASSET_JSON}" | jq -r '.digest // empty')"; \
+    SHA_URL="$(printf '%s' "${RELEASE_JSON}" | jq -r '.assets[] | select(.name == "SHA256SUMS") | .browser_download_url' | head -n 1)"; \
     test -n "${BIN_URL}"; \
     echo "Downloading Concord binary: ${BIN_URL}"; \
-    curl -fsSL "${BIN_URL}" -o /usr/local/bin/concord; \
-    chmod +x /usr/local/bin/concord
+    curl -fsSL --retry 3 --retry-delay 2 "${BIN_URL}" -o /usr/local/bin/concord; \
+    EXPECTED_SHA=""; \
+    if [ -n "${SHA_URL}" ]; then \
+      EXPECTED_SHA="$(curl -fsSL --retry 3 --retry-delay 2 "${SHA_URL}" | tr -d '\r' | awk -v name="${ASSET_NAME}" '$2 == name || $2 == "*" name { print $1; exit }')"; \
+    fi; \
+    if [ -z "${EXPECTED_SHA}" ] && [ -n "${ASSET_DIGEST}" ]; then \
+      case "${ASSET_DIGEST}" in \
+        sha256:*) EXPECTED_SHA="${ASSET_DIGEST#sha256:}" ;; \
+      esac; \
+    fi; \
+    if [ -n "${EXPECTED_SHA}" ]; then \
+      echo "Verifying SHA-256 checksum for ${ASSET_NAME}..."; \
+      printf '%s  %s\n' "${EXPECTED_SHA}" "/usr/local/bin/concord" | sha256sum -c -; \
+    fi; \
+    chmod +x /usr/local/bin/concord; \
+    mkdir -p /usr/local/share; \
+    printf '%s' "${RELEASE_JSON}" | jq \
+      --arg asset "${ASSET_NAME}" \
+      --arg sha256 "${EXPECTED_SHA}" \
+      '{tag: .tag_name, name: .name, publishedAt: .published_at, htmlUrl: .html_url, assetName: $asset, sha256: $sha256}' \
+      > /usr/local/share/concord-release.json
 
 FROM node:24-trixie-slim AS runtime
 LABEL org.opencontainers.image.title="Concord WebUI"
@@ -54,11 +87,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /data/concord /data/profiles
 
 WORKDIR /app
-COPY --from=concord-fetcher /usr/local/bin/concord /usr/local/bin/concord
 COPY --from=server-builder /src/server/package.json /app/server/package.json
 COPY --from=server-builder /src/server/node_modules /app/server/node_modules
 COPY --from=server-builder /src/server/dist /app/server/dist
 COPY --from=web-builder /src/web/dist /app/web/dist
+COPY --from=concord-fetcher /usr/local/bin/concord /usr/local/bin/concord
+COPY --from=concord-fetcher /usr/local/share/concord-release.json /usr/local/share/concord-release.json
+
+ARG CONCORD_VERSION=latest
+ARG CONCORD_PUBLISHED_AT=""
+ARG CONCORD_ASSETS_FINGERPRINT=""
+ARG CONCORD_RELEASE_URL=""
+LABEL org.concord.version="${CONCORD_VERSION}" \
+      org.concord.published_at="${CONCORD_PUBLISHED_AT}" \
+      org.concord.assets_fingerprint="${CONCORD_ASSETS_FINGERPRINT}" \
+      org.concord.release_url="${CONCORD_RELEASE_URL}"
 
 ENV NODE_ENV=production \
     WEB_HOST=0.0.0.0 \
