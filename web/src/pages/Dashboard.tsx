@@ -1,30 +1,266 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
+  BarChart3,
+  Check,
+  ChevronRight,
+  Copy,
   Cpu,
+  FileCode2,
   Globe,
-  Play,
+  Globe2,
+  GripVertical,
+  Layers,
+  Network,
+  Pencil,
+  Plus,
+  Power,
   RefreshCw,
+  RotateCcw,
   Shield,
-  Square,
   Terminal,
   Trash2,
   Wifi,
+  X,
   Zap,
 } from 'lucide-react';
-import { NetCheckCard } from '../components/NetCheckCard';
-import { SparklineChart } from '../components/SparklineChart';
+import { MiniWaveChart } from '../components/MiniWaveChart';
 import { TrafficStatsCard } from '../components/TrafficStatsCard';
 import { useApp } from '../store/appStore';
-import { formatBytes, formatSpeed, formatUptime } from '../utils/format';
+import type { NetCheckResponse, ProxyItem } from '../types';
+import { copyToClipboard } from '../utils/browser';
+import { formatBytes, formatRelativeTime, formatSpeed, isProxyGroupType } from '../utils/format';
+
+export type DashboardWidgetId =
+  | 'heroStatus'
+  | 'uploadSpeed'
+  | 'downloadSpeed'
+  | 'outboundMode'
+  | 'ipv6Toggle'
+  | 'tunToggle'
+  | 'lanIp'
+  | 'activeProfile'
+  | 'serviceStatus'
+  | 'memoryInfo'
+  | 'liveConnections'
+  | 'proxyGroups'
+  | 'trafficAnalytics'
+  | 'tcpConcurrentToggle'
+  | 'fakeIpFlush'
+  | 'coreConsole';
+
+interface WidgetMeta {
+  id: DashboardWidgetId;
+  title: string;
+  desc: string;
+  spanClass: string;
+  sizeLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const WIDGET_CATALOG: WidgetMeta[] = [
+  {
+    id: 'heroStatus',
+    title: '内核状态与电源',
+    desc: '运行状态、出口 IP/运营商、运行时长与大号电源开关',
+    spanClass: 'col-span-12 lg:col-span-6',
+    sizeLabel: '宽卡',
+    icon: Power,
+  },
+  {
+    id: 'uploadSpeed',
+    title: '上传速率',
+    desc: '实时上传网速、峰值速率、累计上传与波峰曲线',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: ArrowUp,
+  },
+  {
+    id: 'downloadSpeed',
+    title: '下载速率',
+    desc: '实时下载网速、峰值速率、累计下载与波峰曲线',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: ArrowDown,
+  },
+  {
+    id: 'outboundMode',
+    title: '出站模式',
+    desc: '规则 / 全局 / 直连模式快捷分段切换',
+    spanClass: 'col-span-12 lg:col-span-6',
+    sizeLabel: '宽卡',
+    icon: Globe,
+  },
+  {
+    id: 'ipv6Toggle',
+    title: 'IPv6 双栈开关',
+    desc: '一键开启或关闭 Concord 原生 IPv6 解析与转发',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: Network,
+  },
+  {
+    id: 'tunToggle',
+    title: '虚拟网卡 (TUN)',
+    desc: '一键切换 Concord 原生 Rust TUN 透明接管',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: Shield,
+  },
+  {
+    id: 'lanIp',
+    title: '内网 IP 与局域网代理',
+    desc: '展示宿主机局域网 IPv4、一键复制与局域网共享开关',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: Wifi,
+  },
+  {
+    id: 'activeProfile',
+    title: '当前配置概览',
+    desc: '显示生效配置名称、一键刷新及策略组/代理/规则数量',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: FileCode2,
+  },
+  {
+    id: 'serviceStatus',
+    title: '服务状态探测',
+    desc: '经由 Concord 代理探测 Google / GitHub / OpenAI 等延迟',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: Globe2,
+  },
+  {
+    id: 'memoryInfo',
+    title: '内存信息',
+    desc: '展示 Rust 内核与控制服务的内存占用及占比条',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: Cpu,
+  },
+  {
+    id: 'liveConnections',
+    title: '实时连接与最近请求',
+    desc: '紧凑展示实时连接与已关闭请求列表，支持标签切换',
+    spanClass: 'col-span-12 lg:col-span-7',
+    sizeLabel: '宽卡',
+    icon: Activity,
+  },
+  {
+    id: 'proxyGroups',
+    title: '策略组快捷预览',
+    desc: '双列展示策略组首字徽标与当前节点，点击直达代理页',
+    spanClass: 'col-span-12 lg:col-span-5',
+    sizeLabel: '中卡',
+    icon: Layers,
+  },
+  {
+    id: 'trafficAnalytics',
+    title: '多维度流量统计',
+    desc: '按出站节点、目标域名与命中规则汇总累计流量排行',
+    spanClass: 'col-span-12',
+    sizeLabel: '通栏',
+    icon: BarChart3,
+  },
+  {
+    id: 'tcpConcurrentToggle',
+    title: 'TCP 并发开关',
+    desc: '一键开启或关闭多 IP 并发建连竞速',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: Zap,
+  },
+  {
+    id: 'fakeIpFlush',
+    title: '运维快捷操作',
+    desc: '一键清理 Fake-IP 缓存或重启 Concord Rust 内核',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
+    sizeLabel: '小卡',
+    icon: Trash2,
+  },
+  {
+    id: 'coreConsole',
+    title: '内核启动日志终端',
+    desc: '实时查看 Concord 进程最近的标准输出与报错信息',
+    spanClass: 'col-span-12',
+    sizeLabel: '通栏',
+    icon: Terminal,
+  },
+];
+
+const WIDGET_MAP: Record<DashboardWidgetId, WidgetMeta> = Object.fromEntries(
+  WIDGET_CATALOG.map((w) => [w.id, w])
+) as Record<DashboardWidgetId, WidgetMeta>;
+
+const DEFAULT_LAYOUT: DashboardWidgetId[] = [
+  'heroStatus',
+  'uploadSpeed',
+  'downloadSpeed',
+  'outboundMode',
+  'ipv6Toggle',
+  'tunToggle',
+  'lanIp',
+  'activeProfile',
+  'serviceStatus',
+  'memoryInfo',
+  'liveConnections',
+  'proxyGroups',
+  'trafficAnalytics',
+];
+
+const LAYOUT_STORAGE_KEY = 'concord_webui_dashboard_cards_v1';
 
 const OUTBOUND_MODES = [
-  { id: 'rule', label: '规则', desc: '按分流规则智能路由' },
-  { id: 'global', label: '全局', desc: '所有流量走代理节点' },
-  { id: 'direct', label: '直连', desc: '所有流量直接连接' },
+  { id: 'rule', label: '规则' },
+  { id: 'global', label: '全局' },
+  { id: 'direct', label: '直连' },
 ] as const;
+
+function loadSavedLayout(): DashboardWidgetId[] {
+  try {
+    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return DEFAULT_LAYOUT;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return DEFAULT_LAYOUT;
+    const valid = parsed.filter(
+      (id): id is DashboardWidgetId => typeof id === 'string' && id in WIDGET_MAP
+    );
+    return valid.length > 0 ? valid : DEFAULT_LAYOUT;
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
+
+function formatClockUptime(seconds: number): string {
+  if (!seconds || seconds < 0) return '00:00:00';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+}
+
+function extractGroupGlyph(name: string): string {
+  const match = name.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}A-Za-z0-9]/u);
+  if (match) return match[0].toUpperCase();
+  const trimmed = name.trim();
+  return trimmed ? Array.from(trimmed)[0] : '#';
+}
+
+const PillSwitch: React.FC<{ checked: boolean; disabled?: boolean }> = ({ checked, disabled }) => (
+  <div
+    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+      disabled ? 'opacity-50' : ''
+    } ${checked ? 'justify-end' : 'justify-start bg-[var(--md-outline)]'}`}
+    style={checked ? { backgroundColor: 'var(--md-primary)' } : undefined}
+  >
+    <span className="w-6 h-6 rounded-full bg-white shadow-xs transition-transform" />
+  </div>
+);
 
 export const DashboardPage: React.FC = () => {
   const {
@@ -39,13 +275,145 @@ export const DashboardPage: React.FC = () => {
     currentTraffic,
     memoryInUse,
     connectionsSummary,
+    liveConnections,
+    closedConnections,
     refreshCoreState,
     updateConcordConfig,
     pushToast,
     setPage,
   } = useApp();
 
+  const [cards, setCards] = useState<DashboardWidgetId[]>(loadSavedLayout);
+  const [editMode, setEditMode] = useState(false);
+  const [showPicker, setShowPicker] = useState(false);
+  const [draggedId, setDraggedId] = useState<DashboardWidgetId | null>(null);
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [netCheck, setNetCheck] = useState<NetCheckResponse | null>(null);
+  const [netLoading, setNetLoading] = useState(false);
+  const [proxiesMap, setProxiesMap] = useState<Record<string, ProxyItem>>({});
+  const [connMiniTab, setConnMiniTab] = useState<'live' | 'closed'>('live');
+  const [refreshingProfile, setRefreshingProfile] = useState(false);
+
+  const persistLayout = useCallback((next: DashboardWidgetId[]) => {
+    setCards(next);
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const addCard = (id: DashboardWidgetId) => {
+    if (cards.includes(id)) return;
+    persistLayout([...cards, id]);
+    pushToast(`已添加「${WIDGET_MAP[id].title}」卡片`, 'success');
+  };
+
+  const removeCard = (id: DashboardWidgetId) => {
+    persistLayout(cards.filter((c) => c !== id));
+  };
+
+  const moveCard = (id: DashboardWidgetId, delta: -1 | 1) => {
+    const idx = cards.indexOf(id);
+    const target = idx + delta;
+    if (idx === -1 || target < 0 || target >= cards.length) return;
+    const next = [...cards];
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item);
+    persistLayout(next);
+  };
+
+  const reorderByDrop = (fromId: DashboardWidgetId, toId: DashboardWidgetId) => {
+    if (fromId === toId) return;
+    const fromIdx = cards.indexOf(fromId);
+    const toIdx = cards.indexOf(toId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const next = [...cards];
+    const [item] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, item);
+    persistLayout(next);
+  };
+
+  const resetLayout = () => {
+    persistLayout(DEFAULT_LAYOUT);
+    pushToast('已恢复 FlClash 默认仪表盘布局', 'info');
+  };
+
+  // Load proxies snapshot for Profile stats & Proxy Groups preview card
+  useEffect(() => {
+    if (!concordConnected) {
+      setProxiesMap({});
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await api.getProxies();
+        if (!cancelled) setProxiesMap(res.proxies || {});
+      } catch {
+        // ignore
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [api, concordConnected]);
+
+  const handleNetProbe = useCallback(async () => {
+    if (connSettings.mode === 'remote') {
+      pushToast('网络探测仅在内置托管模式下可用', 'info');
+      return;
+    }
+    setNetLoading(true);
+    try {
+      const res = await api.runNetCheck();
+      setNetCheck(res);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '网络检测失败', 'error');
+    } finally {
+      setNetLoading(false);
+    }
+  }, [api, connSettings.mode, pushToast]);
+
+  // Auto-run a lightweight netcheck once on mount when ipCheck feature is enabled
+  useEffect(() => {
+    if (!features.ipCheck || connSettings.mode !== 'managed' || netCheck) return;
+    void handleNetProbe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [features.ipCheck, connSettings.mode]);
+
+  const proxyGroupsList = useMemo(() => {
+    const all = Object.values(proxiesMap);
+    const mode = (concordConfig?.mode || 'rule').toLowerCase();
+    const globalOrder = proxiesMap['GLOBAL']?.all || [];
+    const list = all.filter((p) => {
+      if (!isProxyGroupType(p.type)) return false;
+      if (mode !== 'global' && p.name === 'GLOBAL') return false;
+      return Array.isArray(p.all) && p.all.length > 0;
+    });
+    list.sort((a, b) => {
+      const ia = globalOrder.indexOf(a.name);
+      const ib = globalOrder.indexOf(b.name);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.name.localeCompare(b.name);
+    });
+    return list;
+  }, [proxiesMap, concordConfig?.mode]);
+
+  const leafProxyCount = useMemo(() => {
+    return Object.values(proxiesMap).filter(
+      (p) => !isProxyGroupType(p.type) && !['DIRECT', 'REJECT', 'PASS', 'REJECT-DROP'].includes(p.name.toUpperCase())
+    ).length;
+  }, [proxiesMap]);
+
+  const peakUp = useMemo(() => Math.max(0, ...trafficHistory.map((t) => t.up)), [trafficHistory]);
+  const peakDown = useMemo(() => Math.max(0, ...trafficHistory.map((t) => t.down)), [trafficHistory]);
 
   const runCoreAction = async (action: 'start' | 'stop' | 'restart') => {
     setBusyAction(action);
@@ -95,6 +463,29 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const handleCopyText = async (text: string, label: string) => {
+    const ok = await copyToClipboard(text);
+    pushToast(ok ? `已复制 ${label}` : '复制失败', ok ? 'success' : 'error');
+  };
+
+  const handleRefreshActiveProfile = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!coreStatus?.activeProfileId || coreStatus.activeProfileType !== 'url') {
+      setPage('profiles');
+      return;
+    }
+    setRefreshingProfile(true);
+    try {
+      await api.refreshProfile(coreStatus.activeProfileId);
+      await refreshCoreState();
+      pushToast('已刷新当前远程订阅', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '刷新订阅失败', 'error');
+    } finally {
+      setRefreshingProfile(false);
+    }
+  };
+
   const handleFlushFakeIp = async () => {
     try {
       await api.flushFakeIpCache();
@@ -105,355 +496,995 @@ export const DashboardPage: React.FC = () => {
   };
 
   const activeMode = (concordConfig?.mode || 'rule').toLowerCase();
+  const isRunning =
+    connSettings.mode === 'managed' ? Boolean(coreStatus?.running) : concordConnected;
 
-  return (
-    <div className="space-y-4">
-      {/* Row 1: Core Status Hero Card + Outbound Mode Card (FlClash Bento Top) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Core Status Hero Card */}
-        <section className="lg:col-span-7 md-card p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3.5">
-              <div
-                className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"
-                style={{
-                  backgroundColor: 'var(--md-primary-container)',
-                  color: 'var(--md-on-primary-container)',
-                }}
-              >
-                <Zap className="w-6 h-6" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-base font-semibold">Concord Rust 内核</h2>
-                  <span
-                    className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
-                      concordConnected
-                        ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    {concordConnected ? '在线运行' : coreStatus?.running ? '启动中' : '未运行'}
+  // Respect feature toggles cleanly when not in edit mode
+  const visibleCards = useMemo(() => {
+    if (editMode) return cards;
+    return cards.filter((id) => {
+      if (id === 'trafficAnalytics' && !features.trafficStats) return false;
+      if (id === 'serviceStatus' && !features.ipCheck) return false;
+      if (id === 'coreConsole' && !features.showCoreConsole) return false;
+      return true;
+    });
+  }, [cards, editMode, features.ipCheck, features.showCoreConsole, features.trafficStats]);
+
+  const renderWidgetBody = (id: DashboardWidgetId) => {
+    switch (id) {
+      case 'heroStatus': {
+        const exitIp = netCheck?.exitIp;
+        return (
+          <div className="fl-group-card h-full p-5 relative overflow-hidden flex items-center justify-between gap-4">
+            {/* Soft radial glow matching FlClash App hero card */}
+            <div
+              className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full opacity-15 blur-2xl"
+              style={{ backgroundColor: 'var(--md-primary)' }}
+            />
+
+            <div className="relative z-10 min-w-0 flex-1 space-y-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-medium text-[var(--md-text-muted)] flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" />
+                  状态
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
+                    concordConnected
+                      ? 'bg-emerald-500 text-white'
+                      : isRunning
+                        ? 'bg-amber-500 text-white'
+                        : 'bg-[var(--md-surface-high)] text-[var(--md-text-muted)]'
+                  }`}
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-current opacity-90" />
+                  {concordConnected ? '运行中' : isRunning ? '启动中' : '已停止'}
+                </span>
+                {concordVersion?.version && (
+                  <span className="text-[11px] text-[var(--md-text-muted)] font-mono">
+                    {concordVersion.version}
                   </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className="w-11 h-11 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
+                  style={{
+                    backgroundColor: 'var(--md-primary-container)',
+                    color: 'var(--md-on-primary-container)',
+                  }}
+                >
+                  {exitIp?.country ? exitIp.country.slice(0, 2) : 'RS'}
                 </div>
-                <p className="text-xs text-[var(--md-text-muted)] mt-1">
-                  {concordVersion?.version
-                    ? `版本 ${concordVersion.version}`
-                    : coreStatus?.version || 'concord-net/concord (Rust)'}
-                  {coreStatus?.running && coreStatus.uptimeSeconds > 0
-                    ? ` · 已运行 ${formatUptime(coreStatus.uptimeSeconds)}`
-                    : ''}
-                  {coreStatus?.pid ? ` · PID ${coreStatus.pid}` : ''}
-                </p>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() =>
+                        exitIp?.ip
+                          ? void handleCopyText(exitIp.ip, '出口 IP')
+                          : void handleNetProbe()
+                      }
+                      className="text-xl sm:text-2xl font-bold tracking-tight tabular-nums truncate hover:opacity-80 cursor-pointer text-left"
+                      title={exitIp?.ip ? '点击复制出口 IP' : '点击探测出口 IP'}
+                    >
+                      {exitIp?.ip || (netLoading ? '探测中...' : 'Concord Rust')}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--md-surface-low)] text-[var(--md-text-muted)]">
+                      {exitIp?.country
+                        ? [exitIp.country, exitIp.city].filter(Boolean).join(' · ')
+                        : `端口 :${concordConfig?.['mixed-port'] || 7890}`}
+                    </span>
+                    {concordConnected && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                        Rust 内核
+                      </span>
+                    )}
+                    {features.ipCheck && connSettings.mode === 'managed' && (
+                      <button
+                        onClick={() => void handleNetProbe()}
+                        disabled={netLoading}
+                        className="text-[10px] text-[var(--md-primary)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-2.5 h-2.5 ${netLoading ? 'animate-spin' : ''}`} />
+                        测出口
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-6 pt-1 text-xs">
+                <div>
+                  <div className="text-[10px] text-[var(--md-text-muted)]">运行时长</div>
+                  <div className="font-semibold tabular-nums mt-0.5">
+                    {coreStatus?.running ? formatClockUptime(coreStatus.uptimeSeconds) : '--:--:--'}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] text-[var(--md-text-muted)]">组织 / 归属</div>
+                  <div className="font-semibold truncate mt-0.5 max-w-[220px]">
+                    {exitIp?.isp || coreStatus?.controllerAddress || 'concord-net/concord'}
+                  </div>
+                </div>
               </div>
             </div>
 
-            {connSettings.mode === 'managed' && (
-              <div className="flex items-center gap-1.5">
-                {coreStatus?.running ? (
-                  <>
-                    <button
-                      onClick={() => runCoreAction('restart')}
-                      disabled={busyAction !== null}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] border border-[var(--md-outline-variant)] cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'restart' ? 'animate-spin' : ''}`} />
-                      重启
-                    </button>
-                    <button
-                      onClick={() => runCoreAction('stop')}
-                      disabled={busyAction !== null}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-rose-500/12 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
-                    >
-                      <Square className="w-3.5 h-3.5" />
-                      停止
-                    </button>
-                  </>
-                ) : (
+            {/* Iconic FlClash Circular Power Button */}
+            <button
+              onClick={() => {
+                if (connSettings.mode !== 'managed') {
+                  setPage('settings');
+                  return;
+                }
+                void runCoreAction(isRunning ? 'stop' : 'start');
+              }}
+              disabled={busyAction !== null || (connSettings.mode === 'managed' && coreStatus?.binaryAvailable === false)}
+              className="relative z-10 w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer disabled:opacity-50 shadow-md"
+              style={{
+                backgroundColor: isRunning ? 'var(--md-primary)' : 'var(--md-surface-high)',
+              }}
+              title={isRunning ? '点击停止 Concord 内核' : '点击启动 Concord 内核'}
+            >
+              <span className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-[var(--md-surface)] flex items-center justify-center shadow-inner">
+                <Power
+                  className={`w-6 h-6 ${busyAction ? 'animate-pulse' : ''}`}
+                  style={{ color: isRunning ? 'var(--md-primary)' : 'var(--md-text-muted)' }}
+                />
+              </span>
+            </button>
+          </div>
+        );
+      }
+
+      case 'uploadSpeed':
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2 overflow-hidden">
+            <div>
+              <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+                <span className="inline-flex items-center gap-1 font-medium">
+                  <ArrowUp className="w-3.5 h-3.5 text-[var(--md-primary)]" />
+                  上传
+                </span>
+                <span className="text-[11px] tabular-nums">峰值 {formatSpeed(peakUp)}</span>
+              </div>
+              <div className="text-2xl font-bold tabular-nums tracking-tight mt-2">
+                {formatSpeed(currentTraffic.up)}
+              </div>
+              <div className="text-xs text-[var(--md-text-muted)] tabular-nums mt-0.5">
+                累计 {formatBytes(connectionsSummary.uploadTotal)}
+              </div>
+            </div>
+            <div className="-mx-1 -mb-1 pt-2">
+              <MiniWaveChart
+                values={trafficHistory.map((t) => t.up)}
+                color="var(--md-primary)"
+                height={58}
+              />
+            </div>
+          </div>
+        );
+
+      case 'downloadSpeed':
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2 overflow-hidden">
+            <div>
+              <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+                <span className="inline-flex items-center gap-1 font-medium">
+                  <ArrowDown className="w-3.5 h-3.5 text-[var(--md-primary)]" />
+                  下载
+                </span>
+                <span className="text-[11px] tabular-nums">峰值 {formatSpeed(peakDown)}</span>
+              </div>
+              <div className="text-2xl font-bold tabular-nums tracking-tight mt-2">
+                {formatSpeed(currentTraffic.down)}
+              </div>
+              <div className="text-xs text-[var(--md-text-muted)] tabular-nums mt-0.5">
+                累计 {formatBytes(connectionsSummary.downloadTotal)}
+              </div>
+            </div>
+            <div className="-mx-1 -mb-1 pt-2">
+              <MiniWaveChart
+                values={trafficHistory.map((t) => t.down)}
+                color="var(--md-primary)"
+                height={58}
+              />
+            </div>
+          </div>
+        );
+
+      case 'outboundMode':
+        return (
+          <div className="fl-group-card h-full px-4 py-3 flex items-center gap-3 flex-wrap sm:flex-nowrap">
+            <span className="text-xs font-semibold text-[var(--md-text-muted)] inline-flex items-center gap-1.5 shrink-0 px-1">
+              <Globe className="w-4 h-4" />
+              出站
+            </span>
+            <div className="flex-1 grid grid-cols-3 gap-1.5">
+              {OUTBOUND_MODES.map((m) => {
+                const selected = activeMode === m.id;
+                return (
                   <button
-                    onClick={() => runCoreAction('start')}
-                    disabled={busyAction !== null || coreStatus?.binaryAvailable === false}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    style={{
-                      backgroundColor: 'var(--md-primary)',
-                      color: 'var(--md-on-primary)',
-                    }}
+                    key={m.id}
+                    onClick={() => void handleModeChange(m.id)}
+                    disabled={!concordConnected}
+                    className="py-2 px-3 rounded-full text-sm font-semibold transition-all cursor-pointer disabled:opacity-50"
+                    style={
+                      selected
+                        ? {
+                            backgroundColor: 'var(--md-primary)',
+                            color: 'var(--md-on-primary)',
+                          }
+                        : {
+                            backgroundColor: 'var(--md-surface-low)',
+                            color: 'var(--md-text-muted)',
+                          }
+                    }
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    启动内核
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+
+      case 'ipv6Toggle': {
+        const enabled = Boolean(concordConfig?.ipv6);
+        return (
+          <button
+            onClick={() => void handleToggle('ipv6', !enabled)}
+            disabled={!concordConnected}
+            className="fl-group-card w-full h-full px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+                style={
+                  enabled
+                    ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                    : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
+                }
+              >
+                <Network className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold leading-tight">IPv6 双栈</div>
+                <div className="text-xs text-[var(--md-text-muted)] mt-0.5">
+                  {enabled ? '已开启' : '已关闭'}
+                </div>
+              </div>
+            </div>
+            <PillSwitch checked={enabled} disabled={!concordConnected} />
+          </button>
+        );
+      }
+
+      case 'tunToggle': {
+        const enabled = Boolean(concordConfig?.tun?.enable);
+        return (
+          <button
+            onClick={() => void handleToggle('tun', !enabled)}
+            disabled={!concordConnected}
+            className="fl-group-card w-full h-full px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+                style={
+                  enabled
+                    ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                    : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
+                }
+              >
+                <Shield className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold leading-tight">虚拟网卡</div>
+                <div className="text-xs text-[var(--md-text-muted)] mt-0.5">
+                  {enabled ? '已开启' : '已关闭'}
+                </div>
+              </div>
+            </div>
+            <PillSwitch checked={enabled} disabled={!concordConnected} />
+          </button>
+        );
+      }
+
+      case 'tcpConcurrentToggle': {
+        const enabled = Boolean(concordConfig?.['tcp-concurrent']);
+        return (
+          <button
+            onClick={() => void handleToggle('tcp-concurrent', !enabled)}
+            disabled={!concordConnected}
+            className="fl-group-card w-full h-full px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+                style={
+                  enabled
+                    ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                    : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
+                }
+              >
+                <Zap className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold leading-tight">TCP 并发</div>
+                <div className="text-xs text-[var(--md-text-muted)] mt-0.5">
+                  {enabled ? '已开启' : '已关闭'}
+                </div>
+              </div>
+            </div>
+            <PillSwitch checked={enabled} disabled={!concordConnected} />
+          </button>
+        );
+      }
+
+      case 'lanIp': {
+        const lanIp = coreStatus?.lanIp || window.location.hostname;
+        const allowLan = Boolean(concordConfig?.['allow-lan']);
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Wifi className="w-3.5 h-3.5" />
+                内网 IP
+              </span>
+              <button
+                onClick={() => void handleCopyText(lanIp, '内网 IP')}
+                className="p-1 rounded-lg hover:bg-[var(--md-surface-low)] text-[var(--md-text-muted)] cursor-pointer"
+                title="复制内网 IP"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="text-lg font-bold font-mono tracking-tight truncate">{lanIp}</div>
+
+            <button
+              onClick={() => void handleToggle('allow-lan', !allowLan)}
+              disabled={!concordConnected}
+              className="w-full rounded-2xl bg-[var(--md-surface-low)] px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <div className="text-left">
+                <div className="text-xs font-semibold leading-tight">局域网代理</div>
+                <div className="text-[11px] text-[var(--md-text-muted)] mt-0.5">
+                  {allowLan ? '已开启' : '已关闭'}
+                </div>
+              </div>
+              <PillSwitch checked={allowLan} disabled={!concordConnected} />
+            </button>
+          </div>
+        );
+      }
+
+      case 'activeProfile':
+        return (
+          <div
+            onClick={() => setPage('profiles')}
+            className="fl-group-card h-full p-4 flex flex-col justify-between gap-3 cursor-pointer hover:shadow-sm"
+          >
+            <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <FileCode2 className="w-3.5 h-3.5" />
+                配置
+              </span>
+              <div className="flex items-center gap-1">
+                {coreStatus?.activeProfileType === 'url' && (
+                  <button
+                    onClick={(e) => void handleRefreshActiveProfile(e)}
+                    disabled={refreshingProfile}
+                    className="p-1 rounded-lg hover:bg-[var(--md-surface-low)] cursor-pointer"
+                    title="刷新远程订阅"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingProfile ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                )}
+                <ChevronRight className="w-3.5 h-3.5" />
+              </div>
+            </div>
+
+            <div className="flex items-end justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-base font-semibold truncate">
+                  {coreStatus?.activeProfileName || '外部配置'}
+                </div>
+                <div className="text-[11px] text-[var(--md-text-muted)] mt-0.5">
+                  {coreStatus?.activeProfileUpdatedAt
+                    ? `更新于 ${formatRelativeTime(coreStatus.activeProfileUpdatedAt)}`
+                    : '运行中'}
+                </div>
+              </div>
+              <span className="text-[11px] text-[var(--md-text-muted)] shrink-0">
+                {coreStatus?.activeProfileType === 'url' ? '远程' : '本地'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 pt-1 text-center">
+              <div>
+                <div className="text-base font-bold tabular-nums">{proxyGroupsList.length}</div>
+                <div className="text-[11px] text-[var(--md-text-muted)]">策略组</div>
+              </div>
+              <div>
+                <div className="text-base font-bold tabular-nums">
+                  {leafProxyCount || coreStatus?.activeProfileProxyCount || 0}
+                </div>
+                <div className="text-[11px] text-[var(--md-text-muted)]">代理</div>
+              </div>
+              <div>
+                <div className="text-base font-bold tabular-nums">
+                  {coreStatus?.activeProfileRuleCount || 0}
+                </div>
+                <div className="text-[11px] text-[var(--md-text-muted)]">规则</div>
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'serviceStatus': {
+        const displayProbes = (netCheck?.probes || []).filter((p) =>
+          ['Google', 'GitHub', 'OpenAI', 'Cloudflare'].includes(p.name)
+        );
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Globe2 className="w-3.5 h-3.5" />
+                服务状态
+              </span>
+              <button
+                onClick={() => void handleNetProbe()}
+                disabled={netLoading || connSettings.mode === 'remote'}
+                className="p-1 rounded-lg hover:bg-[var(--md-surface-low)] cursor-pointer disabled:opacity-40"
+                title="重新探测站点延迟"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${netLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 flex-1 flex flex-col justify-center">
+              {displayProbes.length > 0 ? (
+                displayProbes.slice(0, 3).map((probe) => (
+                  <div
+                    key={probe.name}
+                    className="rounded-xl bg-[var(--md-surface-low)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          probe.ok ? 'bg-emerald-500' : 'bg-rose-500'
+                        }`}
+                      />
+                      {probe.name}
+                    </span>
+                    <span
+                      className={`font-semibold tabular-nums ${
+                        !probe.ok
+                          ? 'text-rose-500'
+                          : (probe.latencyMs || 0) < 250
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {probe.ok && probe.latencyMs !== null ? `${probe.latencyMs} ms` : '超时'}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <button
+                  onClick={() => void handleNetProbe()}
+                  disabled={netLoading || connSettings.mode === 'remote'}
+                  className="rounded-xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-5 text-xs text-[var(--md-text-muted)] cursor-pointer"
+                >
+                  {netLoading ? '正在探测站点延迟...' : '点击探测 Google / GitHub 延迟'}
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      case 'memoryInfo': {
+        const srvMem = coreStatus?.serverMemoryBytes || 0;
+        const totalMem = memoryInUse + srvMem;
+        const coreRatio = totalMem > 0 ? Math.min(100, Math.round((memoryInUse / totalMem) * 100)) : 50;
+        const srvRatio = 100 - coreRatio;
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Cpu className="w-3.5 h-3.5" />
+                内存信息
+              </span>
+              <span className="text-[10px]">Rust 零 GC</span>
+            </div>
+
+            <div className="text-2xl font-bold tabular-nums tracking-tight">
+              {formatBytes(totalMem || memoryInUse, 1)}
+            </div>
+
+            <div className="space-y-2">
+              <div className="h-2 rounded-full bg-[var(--md-surface-high)] overflow-hidden flex">
+                <div
+                  className="h-full transition-all"
+                  style={{ width: `${coreRatio}%`, backgroundColor: 'var(--md-primary)' }}
+                />
+                {srvMem > 0 && (
+                  <div
+                    className="h-full transition-all opacity-40"
+                    style={{ width: `${srvRatio}%`, backgroundColor: 'var(--md-primary)' }}
+                  />
+                )}
+              </div>
+              <div className="space-y-1 text-[11px] tabular-nums">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--md-text-muted)]">
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: 'var(--md-primary)' }}
+                    />
+                    Concord 内核
+                  </span>
+                  <span className="font-semibold">{formatBytes(memoryInUse, 1)}</span>
+                </div>
+                {srvMem > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[var(--md-text-muted)]">
+                      <span
+                        className="w-2 h-2 rounded-full opacity-40"
+                        style={{ backgroundColor: 'var(--md-primary)' }}
+                      />
+                      WebUI 服务
+                    </span>
+                    <span className="font-semibold">{formatBytes(srvMem, 1)}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      case 'liveConnections': {
+        const list =
+          connMiniTab === 'live' ? liveConnections.slice(0, 6) : closedConnections.slice(0, 6);
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setConnMiniTab('live')}
+                  className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
+                  style={
+                    connMiniTab === 'live'
+                      ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                      : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
+                  }
+                >
+                  {liveConnections.length} 实时连接
+                </button>
+                {features.closedConnections && (
+                  <button
+                    onClick={() => setConnMiniTab('closed')}
+                    className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
+                    style={
+                      connMiniTab === 'closed'
+                        ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                        : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
+                    }
+                  >
+                    {closedConnections.length} 最近请求
                   </button>
                 )}
               </div>
+              <button
+                onClick={() => setPage('connections')}
+                className="text-xs text-[var(--md-text-muted)] hover:text-[var(--md-primary)] inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                全部
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {list.length === 0 ? (
+              <div className="flex-1 rounded-2xl bg-[var(--md-surface-low)] p-6 text-center text-xs text-[var(--md-text-muted)]">
+                暂无连接记录
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-[11px] text-[var(--md-text-muted)] text-left border-b border-[var(--md-outline-variant)]">
+                      <th className="pb-2 font-medium">目标</th>
+                      <th className="pb-2 font-medium">出口</th>
+                      <th className="pb-2 font-medium text-right">下载</th>
+                      <th className="pb-2 font-medium text-right">上传</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--md-outline-variant)]/50">
+                    {list.map((c) => {
+                      const target = c.metadata.host
+                        ? `${c.metadata.host}:${c.metadata.destinationPort}`
+                        : `${c.metadata.destinationIP}:${c.metadata.destinationPort}`;
+                      const exit = c.chains?.[0] || 'DIRECT';
+                      return (
+                        <tr key={c.id} className="hover:bg-[var(--md-surface-low)]/70">
+                          <td className="py-2 pr-2 font-mono truncate max-w-[200px]" title={target}>
+                            {target}
+                          </td>
+                          <td className="py-2 pr-2 truncate max-w-[130px] text-[var(--md-text-muted)]">
+                            {exit}
+                          </td>
+                          <td className="py-2 text-right tabular-nums whitespace-nowrap">
+                            {formatBytes(c.download)}
+                          </td>
+                          <td className="py-2 pl-2 text-right tabular-nums whitespace-nowrap text-[var(--md-text-muted)]">
+                            {formatBytes(c.upload)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
+        );
+      }
 
-          {/* Info strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            <div className="rounded-2xl bg-[var(--md-surface-low)] px-3.5 py-2.5">
-              <div className="text-[11px] text-[var(--md-text-muted)]">混合代理端口</div>
-              <div className="text-sm font-semibold tabular-nums mt-0.5">
-                {concordConfig?.['mixed-port'] || concordConfig?.port || '7890'}
-              </div>
-            </div>
-            <div className="rounded-2xl bg-[var(--md-surface-low)] px-3.5 py-2.5">
-              <div className="text-[11px] text-[var(--md-text-muted)]">控制接口</div>
-              <div className="text-sm font-semibold tabular-nums mt-0.5 truncate">
-                {connSettings.mode === 'remote'
-                  ? connSettings.remoteUrl.replace(/^https?:\/\//, '')
-                  : coreStatus?.controllerAddress || '127.0.0.1:9090'}
-              </div>
-            </div>
-            <button
-              onClick={() => setPage('profiles')}
-              className="col-span-2 sm:col-span-1 rounded-2xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3.5 py-2.5 text-left transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] text-[var(--md-text-muted)]">当前配置</div>
-              <div className="text-sm font-semibold truncate mt-0.5">
-                {coreStatus?.activeProfileName || '外部配置'}
-              </div>
-            </button>
-          </div>
-
-          {coreStatus && !coreStatus.binaryAvailable && connSettings.mode === 'managed' && (
-            <div className="text-xs rounded-2xl px-3.5 py-2.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
-              当前本机未检测到 <code className="font-mono">{coreStatus.binaryPath}</code>。使用 Docker 部署时镜像会自动内置 Concord Rust 二进制；也可以在「设置」中切换到远程模式连接已有 Concord 实例。
-            </div>
-          )}
-        </section>
-
-        {/* Outbound Mode Card (FlClash Segmented Pill Style) */}
-        <section className="lg:col-span-5 md-card p-5 flex flex-col justify-between gap-4">
-          <div>
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold flex items-center gap-2">
-                <Globe className="w-4 h-4 text-[var(--md-primary)]" />
-                出站模式
-              </h2>
-              <span className="text-xs text-[var(--md-text-muted)] uppercase font-medium">
-                {activeMode}
+      case 'proxyGroups':
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+              <span className="inline-flex items-center gap-2 font-medium text-[var(--md-text)]">
+                <Layers className="w-3.5 h-3.5 text-[var(--md-primary)]" />
+                策略组
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--md-surface-low)] text-[var(--md-text-muted)] tabular-nums">
+                  {proxyGroupsList.length}
+                </span>
               </span>
-            </div>
-            <p className="text-xs text-[var(--md-text-muted)] mt-1">
-              {OUTBOUND_MODES.find((m) => m.id === activeMode)?.desc || '控制全局流量路由策略'}
-            </p>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
-            {OUTBOUND_MODES.map((m) => {
-              const selected = activeMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => handleModeChange(m.id)}
-                  disabled={!concordConnected}
-                  className={`py-2.5 px-3 rounded-full text-sm font-semibold transition-all cursor-pointer disabled:opacity-50 ${
-                    selected ? 'shadow-xs' : 'text-[var(--md-text-muted)] hover:text-[var(--md-text)]'
-                  }`}
-                  style={
-                    selected
-                      ? {
-                          backgroundColor: 'var(--md-primary)',
-                          color: 'var(--md-on-primary)',
-                        }
-                      : undefined
-                  }
-                >
-                  {m.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)] pt-1">
-            <span>日志级别：{concordConfig?.['log-level'] || 'info'}</span>
-            <button
-              onClick={handleFlushFakeIp}
-              disabled={!concordConnected}
-              className="inline-flex items-center gap-1 text-[var(--md-primary)] hover:underline cursor-pointer disabled:opacity-40"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              清理 Fake-IP
-            </button>
-          </div>
-        </section>
-      </div>
-
-      {/* Row 2: Live Traffic Speed Chart + Memory / Total Traffic Bento Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Traffic Speed Sparkline Card */}
-        <section className="lg:col-span-7 md-card p-5">
-          <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
-            <h2 className="text-base font-semibold flex items-center gap-2">
-              <Activity className="w-4 h-4 text-[var(--md-primary)]" />
-              实时网速
-            </h2>
-            <div className="flex items-center gap-4 text-xs tabular-nums">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--md-primary)]">
-                <ArrowDown className="w-3.5 h-3.5" />
-                {formatSpeed(currentTraffic.down)}
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-400">
-                <ArrowUp className="w-3.5 h-3.5" />
-                {formatSpeed(currentTraffic.up)}
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-[var(--md-surface-low)] p-3">
-            <SparklineChart data={trafficHistory} height={122} />
-          </div>
-        </section>
-
-        {/* Right Metric Stack: Memory + Total Traffic & Connections */}
-        <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
-          <section className="md-card p-5 flex items-center justify-between gap-4">
-            <div>
-              <div className="text-xs font-medium text-[var(--md-text-muted)] flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-[var(--md-primary)]" />
-                内存占用（Rust 内核）
-              </div>
-              <div className="text-2xl font-bold tabular-nums mt-1.5">
-                {formatBytes(memoryInUse, 1)}
-              </div>
-              <div className="text-[11px] text-[var(--md-text-muted)] mt-1">
-                原生 Rust 零 GC 内存管理
-              </div>
-            </div>
-            <div
-              className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"
-              style={{
-                backgroundColor: 'var(--md-secondary-container)',
-                color: 'var(--md-on-secondary-container)',
-              }}
-            >
-              <Cpu className="w-6 h-6" />
-            </div>
-          </section>
-
-          <section
-            onClick={() => setPage('connections')}
-            className="md-card p-5 flex items-center justify-between gap-4 cursor-pointer hover:border-[var(--md-primary)]"
-          >
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--md-text-muted)] flex items-center gap-1.5">
-                <Wifi className="w-3.5 h-3.5 text-[var(--md-primary)]" />
-                流量统计 & 活跃连接
-              </div>
-              <div className="text-2xl font-bold tabular-nums mt-1.5">
-                {connectionsSummary.count} <span className="text-sm font-normal text-[var(--md-text-muted)]">条连接</span>
-              </div>
-              <div className="text-xs text-[var(--md-text-muted)] tabular-nums mt-1 flex items-center gap-3">
-                <span>↓ {formatBytes(connectionsSummary.downloadTotal)}</span>
-                <span>↑ {formatBytes(connectionsSummary.uploadTotal)}</span>
-              </div>
-            </div>
-            <div
-              className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"
-              style={{
-                backgroundColor: 'var(--md-primary-container)',
-                color: 'var(--md-on-primary-container)',
-              }}
-            >
-              <Activity className="w-6 h-6" />
-            </div>
-          </section>
-        </div>
-      </div>
-
-      {/* Row 3: Quick Toggles Bento Grid (FlClash Style Switches) */}
-      <section className="md-card p-5">
-        <div className="flex items-center justify-between mb-3.5">
-          <h2 className="text-base font-semibold flex items-center gap-2">
-            <Shield className="w-4 h-4 text-[var(--md-primary)]" />
-            快捷开关
-          </h2>
-          <span className="text-xs text-[var(--md-text-muted)]">
-            通过 Concord PATCH /configs 实时生效
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {[
-            {
-              key: 'tun' as const,
-              title: 'TUN 虚拟网卡',
-              desc: '原生 Rust TUN 接管流量',
-              enabled: Boolean(concordConfig?.tun?.enable),
-            },
-            {
-              key: 'allow-lan' as const,
-              title: '局域网共享',
-              desc: '允许局域网设备连接代理',
-              enabled: Boolean(concordConfig?.['allow-lan']),
-            },
-            {
-              key: 'ipv6' as const,
-              title: 'IPv6 支持',
-              desc: '开启原生双栈解析与转发',
-              enabled: Boolean(concordConfig?.ipv6),
-            },
-            {
-              key: 'tcp-concurrent' as const,
-              title: 'TCP 并发',
-              desc: '竞速连接提升建连速度',
-              enabled: Boolean(concordConfig?.['tcp-concurrent']),
-            },
-          ].map((item) => (
-            <button
-              key={item.key}
-              disabled={!concordConnected}
-              onClick={() => handleToggle(item.key, !item.enabled)}
-              className="flex items-center justify-between gap-3 p-4 rounded-2xl border text-left transition-all cursor-pointer disabled:opacity-50"
-              style={
-                item.enabled
-                  ? {
-                      backgroundColor: 'var(--md-primary-container)',
-                      borderColor: 'transparent',
-                      color: 'var(--md-on-primary-container)',
-                    }
-                  : {
-                      backgroundColor: 'var(--md-surface-low)',
-                      borderColor: 'var(--md-outline-variant)',
-                    }
-              }
-            >
-              <div className="min-w-0">
-                <div className="text-sm font-semibold">{item.title}</div>
-                <div className="text-[11px] opacity-75 mt-0.5 truncate">{item.desc}</div>
-              </div>
-              <div
-                className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                  item.enabled ? 'justify-end bg-[var(--md-primary)]' : 'justify-start bg-[var(--md-outline)]'
-                }`}
+              <button
+                onClick={() => setPage('proxies')}
+                className="inline-flex items-center gap-0.5 hover:text-[var(--md-primary)] cursor-pointer"
               >
-                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                管理
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {proxyGroupsList.length === 0 ? (
+              <div className="flex-1 rounded-2xl bg-[var(--md-surface-low)] p-6 text-center text-xs text-[var(--md-text-muted)]">
+                连接 Concord 后将显示策略组概览
               </div>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Optional Feature Modules (independently controlled in Settings) */}
-      {features.trafficStats && <TrafficStatsCard />}
-      {features.ipCheck && <NetCheckCard />}
-
-      {/* Optional Managed Process Console Snippet */}
-      {features.showCoreConsole &&
-        connSettings.mode === 'managed' &&
-        coreStatus &&
-        coreStatus.recentOutput.length > 0 && (
-        <section className="md-card p-5">
-          <div className="flex items-center justify-between mb-2.5">
-            <h2 className="text-sm font-semibold flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-[var(--md-primary)]" />
-              内核启动输出
-            </h2>
-            <span className="text-xs text-[var(--md-text-muted)]">最近 {coreStatus.recentOutput.length} 行</span>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {proxyGroupsList.slice(0, 6).map((g) => (
+                  <button
+                    key={g.name}
+                    onClick={() => setPage('proxies')}
+                    className="rounded-2xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer min-w-0"
+                  >
+                    <span className="w-8 h-8 rounded-xl bg-[var(--md-surface)] flex items-center justify-center text-xs font-semibold text-[var(--md-text-muted)] shrink-0">
+                      {extractGroupGlyph(g.name)}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{g.name}</div>
+                      <div className="text-[11px] text-[var(--md-text-muted)] truncate mt-0.5">
+                        {g.now || '—'}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          <pre className="text-[11px] font-mono bg-[var(--md-surface-low)] rounded-2xl p-3.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-all text-[var(--md-text-muted)]">
-            {coreStatus.recentOutput.slice(-15).join('\n')}
-          </pre>
-        </section>
+        );
+
+      case 'trafficAnalytics':
+        return <TrafficStatsCard />;
+
+      case 'fakeIpFlush':
+        return (
+          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2.5">
+            <div className="text-xs font-medium text-[var(--md-text-muted)] inline-flex items-center gap-1.5">
+              <Trash2 className="w-3.5 h-3.5" />
+              运维快捷操作
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                onClick={() => void handleFlushFakeIp()}
+                disabled={!concordConnected}
+                className="w-full py-2 px-3 rounded-xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] text-xs font-semibold text-left flex items-center justify-between cursor-pointer disabled:opacity-50"
+              >
+                <span>清空 Fake-IP 缓存</span>
+                <Trash2 className="w-3.5 h-3.5 text-[var(--md-primary)]" />
+              </button>
+              {connSettings.mode === 'managed' && (
+                <button
+                  onClick={() => void runCoreAction('restart')}
+                  disabled={busyAction !== null}
+                  className="w-full py-2 px-3 rounded-xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] text-xs font-semibold text-left flex items-center justify-between cursor-pointer disabled:opacity-50"
+                >
+                  <span>重启 Concord 内核</span>
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-[var(--md-primary)] ${busyAction === 'restart' ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+
+      case 'coreConsole':
+        return (
+          <div className="fl-group-card p-5">
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="text-sm font-semibold flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-[var(--md-primary)]" />
+                内核启动输出
+              </h2>
+              <span className="text-xs text-[var(--md-text-muted)]">
+                最近 {coreStatus?.recentOutput.length || 0} 行
+              </span>
+            </div>
+            <pre className="text-[11px] font-mono bg-[var(--md-surface-low)] rounded-2xl p-3.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-all text-[var(--md-text-muted)]">
+              {coreStatus?.recentOutput.length
+                ? coreStatus.recentOutput.slice(-20).join('\n')
+                : '暂无内核控制台输出'}
+            </pre>
+          </div>
+        );
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* FlClash App Top Action Strip (Edit / Add Cards / Done) */}
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="text-xs text-[var(--md-text-muted)]">
+          {editMode ? (
+            <span className="font-medium text-[var(--md-primary)]">
+              编辑模式：可拖拽卡片调整位置，点击右上角 ✕ 移除，或点「添加卡片」自由增减
+            </span>
+          ) : (
+            <span>
+              已启用 {visibleCards.length} 张功能卡片 · 点击右侧画笔可自由增减与排序
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {editMode ? (
+            <>
+              <button
+                onClick={() => setShowPicker(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold cursor-pointer shadow-2xs"
+                style={{ backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                添加卡片
+              </button>
+              <button
+                onClick={resetLayout}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-xs font-medium bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shadow-2xs"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                恢复默认
+              </button>
+              <button
+                onClick={() => setEditMode(false)}
+                className="w-9 h-9 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                title="完成编辑"
+              >
+                <Check className="w-4 h-4 stroke-[2.5]" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                onClick={() => setShowPicker(true)}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-xs font-medium bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shadow-2xs"
+                title="增减仪表盘功能卡片"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                卡片
+              </button>
+              <button
+                onClick={() => setEditMode(true)}
+                className="w-9 h-9 rounded-full bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text)] flex items-center justify-center shadow-2xs cursor-pointer"
+                title="编辑仪表盘布局"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {coreStatus && !coreStatus.binaryAvailable && connSettings.mode === 'managed' && (
+        <div className="text-xs rounded-2xl px-4 py-3 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+          当前环境未检测到 <code className="font-mono">{coreStatus.binaryPath}</code>。使用 Docker 镜像部署时会自动内置 Concord Rust 内核，也可在「设置」切换到远程控制器模式。
+        </div>
+      )}
+
+      {/* Customizable 12-Column FlClash Bento Grid */}
+      {visibleCards.length === 0 ? (
+        <div className="fl-group-card p-10 text-center space-y-3">
+          <p className="text-sm text-[var(--md-text-muted)]">当前仪表盘没有卡片</p>
+          <button
+            onClick={() => setShowPicker(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold cursor-pointer"
+            style={{ backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            添加功能卡片
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-12 gap-3.5">
+          {visibleCards.map((id, idx) => {
+            const meta = WIDGET_MAP[id];
+            if (!meta) return null;
+            return (
+              <div
+                key={id}
+                draggable={editMode}
+                onDragStart={() => editMode && setDraggedId(id)}
+                onDragOver={(e) => {
+                  if (editMode) e.preventDefault();
+                }}
+                onDrop={() => {
+                  if (editMode && draggedId) {
+                    reorderByDrop(draggedId, id);
+                    setDraggedId(null);
+                  }
+                }}
+                onDragEnd={() => setDraggedId(null)}
+                className={`${meta.spanClass} relative transition-all ${
+                  editMode
+                    ? 'ring-2 ring-dashed ring-[var(--md-primary)]/50 rounded-[24px] cursor-grab active:cursor-grabbing'
+                    : ''
+                } ${draggedId === id ? 'opacity-50 scale-[0.98]' : ''}`}
+              >
+                {editMode && (
+                  <div className="absolute -top-2.5 right-3 z-20 flex items-center gap-1 bg-[var(--md-surface)] border border-[var(--md-outline-variant)] rounded-full px-1.5 py-0.5 shadow-md">
+                    <GripVertical className="w-3 h-3 text-[var(--md-text-muted)]" />
+                    <button
+                      onClick={() => moveCard(id, -1)}
+                      disabled={idx === 0}
+                      className="p-1 rounded-full hover:bg-[var(--md-surface-high)] disabled:opacity-30 cursor-pointer"
+                      title="向前移动"
+                    >
+                      <ArrowLeft className="w-3 h-3" />
+                    </button>
+                    <button
+                      onClick={() => moveCard(id, 1)}
+                      disabled={idx === visibleCards.length - 1}
+                      className="p-1 rounded-full hover:bg-[var(--md-surface-high)] disabled:opacity-30 cursor-pointer"
+                      title="向后移动"
+                    >
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                    <button
+                      onClick={() => removeCard(id)}
+                      className="p-1 rounded-full bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white cursor-pointer"
+                      title="移除该卡片"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+
+                <div className={editMode ? 'pointer-events-none select-none opacity-95 h-full' : 'h-full'}>
+                  {renderWidgetBody(id)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Widget Picker Modal (Add / Toggle Any Dashboard Card) */}
+      {showPicker && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowPicker(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[82vh] rounded-[26px] bg-[var(--md-surface)] border border-[var(--md-outline-variant)] p-5 shadow-2xl flex flex-col gap-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold">自定义仪表盘功能卡片</h3>
+                <p className="text-xs text-[var(--md-text-muted)] mt-0.5">
+                  自由勾选需要展示在仪表盘的卡片，点击「编辑布局」还可拖拽排序
+                </p>
+              </div>
+              <button
+                onClick={() => setShowPicker(false)}
+                className="p-1.5 rounded-full hover:bg-[var(--md-surface-high)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 overflow-y-auto pr-1">
+              {WIDGET_CATALOG.map((item) => {
+                const Icon = item.icon;
+                const active = cards.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => (active ? removeCard(item.id) : addCard(item.id))}
+                    className="p-3.5 rounded-2xl border text-left flex items-start justify-between gap-3 transition-all cursor-pointer"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--md-primary-container)',
+                            borderColor: 'var(--md-primary)',
+                            color: 'var(--md-on-primary-container)',
+                          }
+                        : {
+                            backgroundColor: 'var(--md-surface-low)',
+                            borderColor: 'var(--md-outline-variant)',
+                          }
+                    }
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-xl bg-[var(--md-surface)] flex items-center justify-center shrink-0 mt-0.5">
+                        <Icon className="w-4 h-4 text-[var(--md-primary)]" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold truncate">{item.title}</span>
+                          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-black/5 dark:bg-white/10 shrink-0">
+                            {item.sizeLabel}
+                          </span>
+                        </div>
+                        <p className="text-[11px] opacity-80 mt-0.5 line-clamp-2">{item.desc}</p>
+                      </div>
+                    </div>
+
+                    <span
+                      className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5"
+                      style={
+                        active
+                          ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                          : { backgroundColor: 'var(--md-surface-high)' }
+                      }
+                    >
+                      {active ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-[var(--md-outline-variant)]">
+              <button
+                onClick={resetLayout}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs text-[var(--md-text-muted)] hover:bg-[var(--md-surface-high)] cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                恢复默认卡片
+              </button>
+              <button
+                onClick={() => setShowPicker(false)}
+                className="px-5 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }}
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

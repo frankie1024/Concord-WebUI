@@ -117,6 +117,12 @@ export interface CoreStatus {
   arch: string;
   activeProfileId?: string | null;
   activeProfileName?: string | null;
+  activeProfileType?: 'url' | 'file' | null;
+  activeProfileUpdatedAt?: string | null;
+  activeProfileProxyCount?: number;
+  activeProfileRuleCount?: number;
+  lanIp?: string | null;
+  serverMemoryBytes?: number;
   authRequired?: boolean;
 }
 

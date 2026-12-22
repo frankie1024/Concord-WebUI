@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { loadConfig } from './config.js';
@@ -48,12 +49,36 @@ async function main() {
   });
 
   // Core lifecycle & status
+  const detectLanIp = (): string | null => {
+    const nets = os.networkInterfaces();
+    const candidates: string[] = [];
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const addr of entries) {
+        if (addr.family === 'IPv4' && !addr.internal) {
+          candidates.push(addr.address);
+        }
+      }
+    }
+    return (
+      candidates.find((ip) => ip.startsWith('192.168.') || ip.startsWith('10.')) ||
+      candidates[0] ||
+      null
+    );
+  };
+
   app.get('/api/system/status', (_req, res) => {
     const activeProfile = profiles.getActive();
     res.json({
       ...concord.getStatus(),
       activeProfileId: activeProfile?.id ?? null,
       activeProfileName: activeProfile?.name ?? null,
+      activeProfileType: activeProfile?.type ?? null,
+      activeProfileUpdatedAt: activeProfile?.updatedAt ?? null,
+      activeProfileProxyCount: activeProfile?.proxyCount ?? 0,
+      activeProfileRuleCount: activeProfile?.ruleCount ?? 0,
+      lanIp: detectLanIp(),
+      serverMemoryBytes: process.memoryUsage().rss,
       authRequired: Boolean(cfg.webAuthToken),
     });
   });
