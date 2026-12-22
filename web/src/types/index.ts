@@ -15,6 +15,7 @@ export interface FeatureFlags {
   closedConnections: boolean;
   connectionGrouping: boolean;
   showNodeDetails: boolean;
+  showCoreConsole: boolean;
 }
 
 export interface LatencyTestConfig {
@@ -316,6 +317,32 @@ export interface ConnectionsSnapshot {
   uploadTotal: number;
   connections: ActiveConnection[];
   memory?: number;
+}
+
+export interface ConnectionsDelta {
+  downloadTotal: number;
+  uploadTotal: number;
+  added?: ActiveConnection[];
+  removed?: string[];
+  updated?: [string, number, number][];
+}
+
+export interface IndexedConnection extends ActiveConnection {
+  _startTs: number;
+  _dest: string;
+  _chainText: string;
+  _exitProxy: string;
+  _ruleText: string;
+  _search: string;
+}
+
+export interface IndexedClosedConnection extends IndexedConnection {
+  closedAt: string;
+  _closedTimeText: string;
+}
+
+export interface IndexedRuleItem extends RuleItem {
+  _search: string;
 }
 
 export interface TrafficTick {

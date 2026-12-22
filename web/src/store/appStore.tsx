@@ -1,25 +1,30 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ApiClient } from '../api/client';
 import type {
-  ActiveConnection,
-  ClosedConnection,
   ConcordConfig,
   ConcordVersion,
   ConnectionSettings,
+  ConnectionsDelta,
   ConnectionsSnapshot,
   CoreStatus,
+  CoreUpdateState,
   FeatureFlags,
   LatencyTestConfig,
-  LogEntry,
   NavPage,
-  NetCheckResponse,
   SeedColor,
   ServerSettings,
   ThemeMode,
-  TrafficAnalytics,
-  TrafficBucket,
   TrafficTick,
 } from '../types';
+import { telemetryStore } from './telemetryStore';
 
 export interface ToastMessage {
   id: number;
@@ -36,6 +41,7 @@ interface AppContextValue {
   setSeedColor: (c: SeedColor) => void;
   connSettings: ConnectionSettings;
   setConnSettings: (next: ConnectionSettings) => void;
+  isStaticExternalUi: boolean;
   features: FeatureFlags;
   setFeature: <K extends keyof FeatureFlags>(key: K, value: FeatureFlags[K]) => void;
   latencyConfig: LatencyTestConfig;
@@ -47,27 +53,7 @@ interface AppContextValue {
   concordVersion: ConcordVersion | null;
   concordConfig: ConcordConfig | null;
   concordConnected: boolean;
-  trafficHistory: TrafficTick[];
-  currentTraffic: TrafficTick;
-  memoryInUse: number;
-  connectionsSummary: { count: number; downloadTotal: number; uploadTotal: number };
-  liveConnections: ActiveConnection[];
-  closedConnections: ClosedConnection[];
-  clearClosedConnections: () => void;
-  trafficAnalytics: TrafficAnalytics;
-  resetTrafficAnalytics: () => void;
-  netCheck: NetCheckResponse | null;
-  netCheckLoading: boolean;
-  runNetCheck: (options?: { silent?: boolean }) => Promise<void>;
-  logs: LogEntry[];
-  logsPaused: boolean;
-  setLogsPaused: (paused: boolean) => void;
-  clearLogs: () => void;
   reloadRecentLogs: () => Promise<void>;
-  logStreamStatus: 'connected' | 'connecting' | 'disconnected';
-  logStreamLevel: string;
-  debugLogsActive: boolean;
-  setDebugLogsActive: (active: boolean) => void;
   refreshCoreState: () => Promise<void>;
   updateConcordConfig: (patch: Partial<ConcordConfig>) => Promise<void>;
   toasts: ToastMessage[];
@@ -75,11 +61,14 @@ interface AppContextValue {
   dismissToast: (id: number) => void;
 }
 
-const DEFAULT_CONN: ConnectionSettings = {
-  mode: 'managed',
-  remoteUrl: 'http://127.0.0.1:9090',
-  remoteSecret: '',
-  webAuthToken: '',
+const STATIC_UI_BUILD = import.meta.env.VITE_STATIC_UI === 'true';
+
+const STORAGE_KEYS = {
+  theme: 'concord_web_theme',
+  seed: 'concord_web_seed',
+  conn: 'concord_web_conn',
+  features: 'concord_webui_features',
+  latency: 'concord_webui_latency',
 };
 
 export const DEFAULT_FEATURES: FeatureFlags = {
@@ -89,32 +78,13 @@ export const DEFAULT_FEATURES: FeatureFlags = {
   closedConnections: true,
   connectionGrouping: true,
   showNodeDetails: false,
+  showCoreConsole: false,
 };
 
 const DEFAULT_LATENCY: LatencyTestConfig = {
   url: 'https://www.gstatic.com/generate_204',
   timeout: 5000,
 };
-
-const STORAGE_KEYS = {
-  theme: 'concord_web_theme',
-  seed: 'concord_web_seed',
-  conn: 'concord_web_conn',
-  features: 'concord_webui_features',
-  latency: 'concord_webui_latency',
-  analytics: 'concord_webui_analytics',
-};
-
-function createEmptyAnalytics(): TrafficAnalytics {
-  return {
-    startedAt: new Date().toISOString(),
-    totalDownload: 0,
-    totalUpload: 0,
-    byHost: {},
-    byProxy: {},
-    byRule: {},
-  };
-}
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
@@ -126,13 +96,45 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
-function pruneBucketMap(map: Record<string, TrafficBucket>, maxEntries = 200): void {
-  const keys = Object.keys(map);
-  if (keys.length <= maxEntries) return;
-  keys.sort((a, b) => map[b].download + map[b].upload - (map[a].download + map[a].upload));
-  for (const k of keys.slice(maxEntries)) {
-    delete map[k];
+function buildInitialConnectionSettings(): ConnectionSettings {
+  const saved = readStorage<Partial<ConnectionSettings>>(STORAGE_KEYS.conn, {});
+  const params = new URLSearchParams(window.location.search);
+  const queryHost = params.get('hostname') || params.get('host');
+  const queryPort = params.get('port');
+  const querySecret = params.get('secret') || params.get('token');
+  const queryHttps = params.get('https') === 'true' || params.get('http') === 'false';
+
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : 'http://127.0.0.1:9090';
+
+  if (queryHost) {
+    const proto = queryHttps ? 'https:' : window.location.protocol === 'https:' ? 'https:' : 'http:';
+    const remoteUrl = queryPort ? `${proto}//${queryHost}:${queryPort}` : `${proto}//${queryHost}`;
+    return {
+      mode: 'remote',
+      remoteUrl,
+      remoteSecret: querySecret ?? saved.remoteSecret ?? '',
+      webAuthToken: saved.webAuthToken ?? '',
+    };
   }
+
+  if (STATIC_UI_BUILD) {
+    return {
+      mode: 'remote',
+      remoteUrl: saved.remoteUrl || origin,
+      remoteSecret: querySecret ?? saved.remoteSecret ?? '',
+      webAuthToken: '',
+    };
+  }
+
+  return {
+    mode: saved.mode || 'managed',
+    remoteUrl: saved.remoteUrl || 'http://127.0.0.1:9090',
+    remoteSecret: querySecret ?? saved.remoteSecret ?? '',
+    webAuthToken: saved.webAuthToken || '',
+  };
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -145,10 +147,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [seedColor, setSeedColorState] = useState<SeedColor>(() =>
     readStorage<SeedColor>(STORAGE_KEYS.seed, 'indigo')
   );
-  const [connSettings, setConnSettingsState] = useState<ConnectionSettings>(() => ({
-    ...DEFAULT_CONN,
-    ...readStorage<Partial<ConnectionSettings>>(STORAGE_KEYS.conn, {}),
-  }));
+  const [connSettings, setConnSettingsState] = useState<ConnectionSettings>(
+    buildInitialConnectionSettings
+  );
+  const [isStaticExternalUi, setIsStaticExternalUi] = useState<boolean>(STATIC_UI_BUILD);
   const [features, setFeaturesState] = useState<FeatureFlags>(() => ({
     ...DEFAULT_FEATURES,
     ...readStorage<Partial<FeatureFlags>>(STORAGE_KEYS.features, {}),
@@ -164,49 +166,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [concordConfig, setConcordConfig] = useState<ConcordConfig | null>(null);
   const [concordConnected, setConcordConnected] = useState(false);
 
-  const [trafficHistory, setTrafficHistory] = useState<TrafficTick[]>(() =>
-    Array.from({ length: 30 }, () => ({ up: 0, down: 0 }))
-  );
-  const [currentTraffic, setCurrentTraffic] = useState<TrafficTick>({ up: 0, down: 0 });
-  const [memoryInUse, setMemoryInUse] = useState<number>(0);
-  const [connectionsSummary, setConnectionsSummary] = useState({
-    count: 0,
-    downloadTotal: 0,
-    uploadTotal: 0,
-  });
-  const [liveConnections, setLiveConnections] = useState<ActiveConnection[]>([]);
-  const [closedConnections, setClosedConnections] = useState<ClosedConnection[]>([]);
-  const [trafficAnalytics, setTrafficAnalytics] = useState<TrafficAnalytics>(() =>
-    readStorage<TrafficAnalytics>(STORAGE_KEYS.analytics, createEmptyAnalytics())
-  );
-
-  const [netCheck, setNetCheck] = useState<NetCheckResponse | null>(null);
-  const [netCheckLoading, setNetCheckLoading] = useState(false);
-  const netCheckInFlightRef = useRef(false);
-
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [logsPaused, setLogsPaused] = useState(false);
-  const [logStreamStatus, setLogStreamStatus] = useState<
-    'connected' | 'connecting' | 'disconnected'
-  >('disconnected');
-  const [debugLogsActive, setDebugLogsActive] = useState(false);
-  const logsPausedRef = useRef(logsPaused);
-  logsPausedRef.current = logsPaused;
-  const nextLogIdRef = useRef(1);
-  const recentLogsLoadedRef = useRef(false);
-
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(1);
+  const recentLogsLoadedRef = useRef(false);
+  const muxConnectedRef = useRef(false);
+  const [muxFallbackActive, setMuxFallbackActive] = useState(false);
+  const [pageVisible, setPageVisible] = useState(() =>
+    typeof document === 'undefined' ? true : !document.hidden
+  );
+  const [logConsumersActive, setLogConsumersActive] = useState(false);
 
-  const featuresRef = useRef(features);
-  featuresRef.current = features;
-
-  const prevConnsRef = useRef<Map<string, ActiveConnection>>(new Map());
-  const analyticsRef = useRef<TrafficAnalytics>(trafficAnalytics);
-  analyticsRef.current = trafficAnalytics;
-  const lastPersistRef = useRef<number>(0);
+  // Sync feature flags into telemetryStore for zero-cost ingestion checks
+  telemetryStore.trackClosedConnections = features.closedConnections;
+  telemetryStore.trackTrafficStats = features.trafficStats;
 
   const api = useMemo(() => new ApiClient(connSettings), [connSettings]);
+
+  // Visibility tracking (pause background churn when tab is hidden)
+  useEffect(() => {
+    const onVis = () => setPageVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  // Track whether LogsPage is mounted (on-demand log stream!)
+  useEffect(() => {
+    setLogConsumersActive(telemetryStore.hasLogConsumers());
+    return telemetryStore.onLogConsumerChange(() => {
+      setLogConsumersActive(telemetryStore.hasLogConsumers());
+    });
+  }, []);
+
+  // Auto-detect pure static external-ui hosting (served directly by Concord's external-ui without control server)
+  useEffect(() => {
+    if (STATIC_UI_BUILD || connSettings.mode !== 'managed') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          const body = (await res.json().catch(() => null)) as { service?: string } | null;
+          if (body?.service === 'concord-webui') return;
+        }
+        // /api/health is absent; probe same-origin Concord /version
+        const vRes = await fetch('/version', { cache: 'no-store' });
+        if (!cancelled && (vRes.ok || vRes.status === 401)) {
+          setIsStaticExternalUi(true);
+          const params = new URLSearchParams(window.location.search);
+          const secret = params.get('secret') || params.get('token') || connSettings.remoteSecret || '';
+          setConnSettingsState({
+            mode: 'remote',
+            remoteUrl: window.location.origin,
+            remoteSecret: secret,
+            webAuthToken: '',
+          });
+        }
+      } catch {
+        // ignore network errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [connSettings.mode, connSettings.remoteSecret]);
 
   const setTheme = useCallback((t: ThemeMode) => {
     setThemeState(t);
@@ -220,6 +242,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setConnSettings = useCallback((next: ConnectionSettings) => {
     setConnSettingsState(next);
+    telemetryStore.clearPageCache();
     localStorage.setItem(STORAGE_KEYS.conn, JSON.stringify(next));
   }, []);
 
@@ -243,56 +266,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         localStorage.setItem(STORAGE_KEYS.features, JSON.stringify(next));
         return next;
       });
-      if (key === 'dnsQuery' && !value && page === 'dns') {
-        setPage('dashboard');
+      if (key === 'dnsQuery' && !value) {
+        setPage((cur) => (cur === 'dns' ? 'dashboard' : cur));
       }
     },
-    [page]
+    []
   );
-
-  const clearClosedConnections = useCallback(() => {
-    setClosedConnections([]);
-  }, []);
-
-  const resetTrafficAnalytics = useCallback(() => {
-    const fresh = createEmptyAnalytics();
-    analyticsRef.current = fresh;
-    setTrafficAnalytics(fresh);
-    localStorage.setItem(STORAGE_KEYS.analytics, JSON.stringify(fresh));
-  }, []);
-
-  const clearLogs = useCallback(() => {
-    setLogs([]);
-  }, []);
-
-  const reloadRecentLogs = useCallback(async () => {
-    if (connSettings.mode !== 'managed') return;
-    try {
-      const res = await api.getRecentCoreLogs(300);
-      recentLogsLoadedRef.current = true;
-      const historyEntries: LogEntry[] = (res.logs || [])
-        .slice()
-        .reverse()
-        .map((item) => ({
-          id: nextLogIdRef.current++,
-          time: new Date(item.time).toLocaleTimeString('zh-CN', { hour12: false }),
-          type: item.type,
-          payload: item.payload,
-          source: item.source,
-        }));
-      if (historyEntries.length === 0) return;
-      setLogs((prev) => {
-        if (prev.length === 0) return historyEntries.slice(0, 500);
-        const existingKeys = new Set(prev.slice(0, 120).map((e) => `${e.type}|${e.payload}`));
-        const uniqueHistory = historyEntries.filter(
-          (e) => !existingKeys.has(`${e.type}|${e.payload}`)
-        );
-        return [...prev, ...uniqueHistory].slice(0, 500);
-      });
-    } catch {
-      // ignore if managed backend is unreachable
-    }
-  }, [api, connSettings.mode]);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -309,37 +288,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  const runNetCheck = useCallback(
-    async (options?: { silent?: boolean }) => {
-      if (connSettings.mode !== 'managed') {
-        if (!options?.silent) {
-          pushToast('网络探测仅在内置托管模式下可用', 'info');
-        }
-        return;
-      }
-      if (netCheckInFlightRef.current) return;
-      netCheckInFlightRef.current = true;
-      setNetCheckLoading(true);
-      try {
-        const res = await api.runNetCheck();
-        setNetCheck(res);
-      } catch (err) {
-        if (!options?.silent) {
-          pushToast(err instanceof Error ? err.message : '网络检测失败', 'error');
-        }
-      } finally {
-        netCheckInFlightRef.current = false;
-        setNetCheckLoading(false);
-      }
-    },
-    [api, connSettings.mode, pushToast]
-  );
-
-  // Clear cached netcheck if connection settings change
-  useEffect(() => {
-    setNetCheck(null);
-  }, [api, connSettings.mode]);
-
   // Sync Material You theme + seed color onto <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -355,11 +303,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => media.removeEventListener('change', applyDark);
   }, [theme, seedColor]);
 
+  const reloadRecentLogs = useCallback(async () => {
+    if (connSettings.mode !== 'managed') return;
+    try {
+      const res = await api.getRecentCoreLogs(300);
+      recentLogsLoadedRef.current = true;
+      telemetryStore.mergeHistoricalLogs(res.logs || []);
+    } catch {
+      // ignore if managed backend is unreachable
+    }
+  }, [api, connSettings.mode]);
+
   const refreshCoreState = useCallback(async () => {
     if (connSettings.mode === 'managed') {
       try {
         const [status, srvSettings] = await Promise.all([
-          api.getSystemStatus(),
+          api.getSystemStatus(features.showCoreConsole),
           api.getServerSettings().catch(() => null),
         ]);
         setCoreStatus(status);
@@ -382,7 +341,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       setConcordConnected(false);
     }
-  }, [api, connSettings.mode]);
+  }, [api, connSettings.mode, features.showCoreConsole]);
 
   const updateConcordConfig = useCallback(
     async (patch: Partial<ConcordConfig>) => {
@@ -392,237 +351,357 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [api]
   );
 
-  // Poll system status & Concord config periodically
+  // Initial fetch + fallback polling ONLY when mux WS is NOT connected and tab is visible
   useEffect(() => {
     void refreshCoreState();
-    const timer = setInterval(() => {
-      void refreshCoreState();
-    }, 5000);
-    return () => clearInterval(timer);
   }, [refreshCoreState]);
 
-  // Live WebSocket streams (traffic, memory, connections + analytics + closed history)
   useEffect(() => {
-    if (!concordConnected) {
-      setCurrentTraffic({ up: 0, down: 0 });
-      setMemoryInUse(0);
-      setLiveConnections([]);
-      prevConnsRef.current.clear();
-      return;
+    if (!pageVisible) return;
+    if (connSettings.mode === 'managed' && !muxFallbackActive) {
+      // In managed mode with multiplexed /api/stream, status & concord state are event-pushed!
+      // Keep a gentle 30s safety refresh only if mux drops.
+      const timer = setInterval(() => {
+        if (!muxConnectedRef.current) {
+          void refreshCoreState();
+        }
+      }, 15_000);
+      return () => clearInterval(timer);
     }
+    const timer = setInterval(() => {
+      void refreshCoreState();
+    }, 8_000);
+    return () => clearInterval(timer);
+  }, [connSettings.mode, muxFallbackActive, pageVisible, refreshCoreState]);
 
-    let closed = false;
-    const activeSockets = new Set<WebSocket>();
-    const reconnectTimers = new Set<ReturnType<typeof setTimeout>>();
-
-    const connectWs = (path: string, onJson: (data: unknown) => void) => {
-      let attempt = 0;
-
-      const open = () => {
-        if (closed) return;
-        let ws: WebSocket;
-        try {
-          ws = new WebSocket(api.buildConcordWsUrl(path));
-        } catch {
-          return;
-        }
-        activeSockets.add(ws);
-
-        ws.onopen = () => {
-          attempt = 0;
-        };
-
-        ws.onmessage = (evt) => {
-          if (closed) return;
-          try {
-            onJson(JSON.parse(String(evt.data)));
-          } catch {
-            // ignore non-json frames
-          }
-        };
-
-        ws.onerror = () => {
-          // onclose handles reconnect
-        };
-
-        ws.onclose = () => {
-          activeSockets.delete(ws);
-          if (closed) return;
-          attempt += 1;
-          const delayMs = Math.min(5000, 1000 * attempt);
-          const timer = setTimeout(() => {
-            reconnectTimers.delete(timer);
-            open();
-          }, delayMs);
-          reconnectTimers.add(timer);
-        };
-      };
-
-      open();
-    };
-
-    connectWs('/traffic', (data) => {
-      const tick = data as TrafficTick;
-      if (typeof tick.up === 'number' && typeof tick.down === 'number') {
-        setCurrentTraffic(tick);
-        setTrafficHistory((prev) => [...prev.slice(-29), tick]);
-      }
-    });
-
-    connectWs('/memory', (data) => {
-      const mem = data as { inuse?: number };
-      if (typeof mem.inuse === 'number') {
-        setMemoryInUse(mem.inuse);
-      }
-    });
-
-    connectWs('/connections', (data) => {
-      const snap = data as ConnectionsSnapshot;
-      if (!snap || !Array.isArray(snap.connections)) return;
-
-      const activeList = snap.connections;
-      setLiveConnections(activeList);
-      setConnectionsSummary({
-        count: activeList.length,
-        downloadTotal: snap.downloadTotal || 0,
-        uploadTotal: snap.uploadTotal || 0,
-      });
-
-      const currentMap = new Map<string, ActiveConnection>();
-      for (const c of activeList) {
-        currentMap.set(c.id, c);
-      }
-
-      const prevMap = prevConnsRef.current;
-
-      // Track Closed Connections History (when enabled)
-      if (featuresRef.current.closedConnections && prevMap.size > 0) {
-        const newlyClosed: ClosedConnection[] = [];
-        const nowIso = new Date().toISOString();
-        for (const [id, oldConn] of prevMap.entries()) {
-          if (!currentMap.has(id)) {
-            newlyClosed.push({ ...oldConn, closedAt: nowIso });
-          }
-        }
-        if (newlyClosed.length > 0) {
-          setClosedConnections((prev) => [...newlyClosed, ...prev].slice(0, 250));
-        }
-      }
-
-      // Track Multi-Dimensional Traffic Analytics (when enabled)
-      if (featuresRef.current.trafficStats) {
-        let changed = false;
-        const nextAnalytics: TrafficAnalytics = {
-          ...analyticsRef.current,
-          byHost: { ...analyticsRef.current.byHost },
-          byProxy: { ...analyticsRef.current.byProxy },
-          byRule: { ...analyticsRef.current.byRule },
-        };
-
-        const addDelta = (
-          bucketMap: Record<string, TrafficBucket>,
-          key: string,
-          dDown: number,
-          dUp: number,
-          isNew: boolean
-        ) => {
-          const prev = bucketMap[key] || { download: 0, upload: 0, hits: 0 };
-          bucketMap[key] = {
-            download: prev.download + dDown,
-            upload: prev.upload + dUp,
-            hits: prev.hits + (isNew ? 1 : 0),
-          };
-        };
-
-        for (const c of activeList) {
-          const prev = prevMap.get(c.id);
-          const isNew = !prev;
-          const dDown = prev ? Math.max(0, c.download - prev.download) : c.download;
-          const dUp = prev ? Math.max(0, c.upload - prev.upload) : c.upload;
-          if (isNew || dDown > 0 || dUp > 0) {
-            changed = true;
-            nextAnalytics.totalDownload += dDown;
-            nextAnalytics.totalUpload += dUp;
-
-            const hostKey = c.metadata.host || c.metadata.destinationIP || 'unknown';
-            const proxyKey = c.chains?.[0] || 'DIRECT';
-            const ruleKey = c.rulePayload ? `${c.rule}(${c.rulePayload})` : c.rule || 'MATCH';
-
-            addDelta(nextAnalytics.byHost, hostKey, dDown, dUp, isNew);
-            addDelta(nextAnalytics.byProxy, proxyKey, dDown, dUp, isNew);
-            addDelta(nextAnalytics.byRule, ruleKey, dDown, dUp, isNew);
-          }
-        }
-
-        if (changed) {
-          pruneBucketMap(nextAnalytics.byHost, 180);
-          pruneBucketMap(nextAnalytics.byProxy, 80);
-          pruneBucketMap(nextAnalytics.byRule, 120);
-          analyticsRef.current = nextAnalytics;
-          setTrafficAnalytics(nextAnalytics);
-
-          const now = Date.now();
-          if (now - lastPersistRef.current > 5000) {
-            lastPersistRef.current = now;
-            try {
-              localStorage.setItem(STORAGE_KEYS.analytics, JSON.stringify(nextAnalytics));
-            } catch {
-              // ignore quota errors
-            }
-          }
-        }
-      }
-
-      prevConnsRef.current = currentMap;
-    });
-
-    return () => {
-      closed = true;
-      for (const timer of reconnectTimers) {
-        clearTimeout(timer);
-      }
-      reconnectTimers.clear();
-      for (const ws of activeSockets) {
-        try {
-          ws.onclose = null;
-          ws.close();
-        } catch {
-          // ignore
-        }
-      }
-      activeSockets.clear();
-    };
-  }, [api, concordConnected]);
-
-  // Reset preload flag when connection settings change
-  useEffect(() => {
-    recentLogsLoadedRef.current = false;
-  }, [api, connSettings.mode]);
-
-  // Preload recent Concord stderr/startup logs in managed mode so Logs page is immediately populated
-  useEffect(() => {
-    if (connSettings.mode !== 'managed') return;
-    if (!recentLogsLoadedRef.current) {
-      void reloadRecentLogs();
-    }
-  }, [connSettings.mode, concordConnected, reloadRecentLogs]);
-
-  // Compute effective log stream level: respect core config (default info) and only request debug on demand
+  // Compute effective log stream level
   const configuredLogLevel = (concordConfig?.['log-level'] || 'info').toLowerCase();
+  const [debugLogsActive, setDebugLogsActiveLocal] = useState(false);
+  useEffect(() => {
+    return telemetryStore.subscribe('logs', () => {
+      setDebugLogsActiveLocal(telemetryStore.getLogs().debugActive);
+    });
+  }, []);
+
   const logStreamLevel = debugLogsActive
     ? 'debug'
     : ['debug', 'info', 'warning', 'error'].includes(configuredLogLevel)
       ? configuredLogLevel
       : 'info';
 
-  // Persistent Concord /logs WebSocket with auto-reconnect (avoids wiping logs on tab switch or flooding debug h2 frames)
   useEffect(() => {
-    if (!concordConnected) {
-      setLogStreamStatus('disconnected');
+    telemetryStore.setLogStreamLevel(logStreamLevel);
+  }, [logStreamLevel]);
+
+  // Preload recent Concord logs only when LogsPage is opened in managed mode
+  useEffect(() => {
+    recentLogsLoadedRef.current = false;
+  }, [api, connSettings.mode]);
+
+  useEffect(() => {
+    if (connSettings.mode !== 'managed' || !logConsumersActive) return;
+    if (!recentLogsLoadedRef.current) {
+      void reloadRecentLogs();
+    }
+  }, [connSettings.mode, logConsumersActive, reloadRecentLogs]);
+
+  // =========================================================================
+  // PRIMARY MANAGED TRANSPORT: Single Multiplexed WebSocket (/api/stream)
+  // Eliminates 4x WS handshakes, 5s HTTP polling, and sends Delta connections!
+  // =========================================================================
+  const muxWsRef = useRef<WebSocket | null>(null);
+
+  const sendMuxSubscription = useCallback(() => {
+    const ws = muxWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const needConnections =
+      pageVisible &&
+      (page === 'connections' ||
+        page === 'dashboard' ||
+        features.trafficStats ||
+        features.closedConnections);
+    const needLogs =
+      pageVisible &&
+      logConsumersActive &&
+      !(configuredLogLevel === 'silent' && !debugLogsActive);
+    telemetryStore.setLogStreamStatus(needLogs ? 'connected' : 'disconnected');
+    ws.send(
+      JSON.stringify({
+        type: 'subscribe',
+        traffic: pageVisible,
+        memory: pageVisible && page === 'dashboard',
+        connections: needConnections,
+        logs: needLogs,
+        logLevel: logStreamLevel,
+        status: true,
+        includeOutput: features.showCoreConsole && page === 'dashboard',
+      })
+    );
+  }, [
+    configuredLogLevel,
+    debugLogsActive,
+    features.closedConnections,
+    features.showCoreConsole,
+    features.trafficStats,
+    logConsumersActive,
+    logStreamLevel,
+    page,
+    pageVisible,
+  ]);
+
+  // Re-send subscription mask whenever page/visibility/log-demand changes (0 reconnects!)
+  useEffect(() => {
+    sendMuxSubscription();
+  }, [sendMuxSubscription]);
+
+  useEffect(() => {
+    if (connSettings.mode !== 'managed') {
+      muxConnectedRef.current = false;
+      setMuxFallbackActive(false);
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let consecutiveFailures = 0;
+
+    const connect = () => {
+      if (cancelled) return;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(api.buildMultiplexWsUrl());
+      } catch {
+        setMuxFallbackActive(true);
+        return;
+      }
+      muxWsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) {
+          ws.close();
+          return;
+        }
+        consecutiveFailures = 0;
+        muxConnectedRef.current = true;
+        setMuxFallbackActive(false);
+        if (telemetryStore.hasLogConsumers()) {
+          telemetryStore.setLogStreamStatus('connected');
+        }
+        sendMuxSubscription();
+      };
+
+      ws.onmessage = (evt) => {
+        if (cancelled) return;
+        try {
+          const msg = JSON.parse(String(evt.data)) as {
+            type: string;
+            data?: unknown;
+          };
+          switch (msg.type) {
+            case 'traffic': {
+              const tick = msg.data as TrafficTick;
+              if (tick && typeof tick.up === 'number' && typeof tick.down === 'number') {
+                telemetryStore.pushTraffic(tick);
+              }
+              break;
+            }
+            case 'memory': {
+              const mem = msg.data as { inuse?: number };
+              if (mem && typeof mem.inuse === 'number') {
+                telemetryStore.setMemory(mem.inuse);
+              }
+              break;
+            }
+            case 'connections_full': {
+              telemetryStore.applyConnectionsSnapshot(msg.data as ConnectionsSnapshot);
+              break;
+            }
+            case 'connections_delta': {
+              telemetryStore.applyConnectionsDelta(msg.data as ConnectionsDelta);
+              break;
+            }
+            case 'log': {
+              const l = msg.data as { type?: string; level?: string; payload?: string; message?: string; time?: string };
+              if (l) {
+                telemetryStore.enqueueLog(
+                  l.type || l.level || 'info',
+                  l.payload || l.message || '',
+                  'concord',
+                  l.time
+                );
+              }
+              break;
+            }
+            case 'logs_batch': {
+              const batch = msg.data as { type?: string; payload?: string; time?: string }[];
+              if (Array.isArray(batch)) {
+                for (const l of batch) {
+                  telemetryStore.enqueueLog(l.type || 'info', l.payload || '', 'concord', l.time);
+                }
+              }
+              break;
+            }
+            case 'status': {
+              if (msg.data && typeof msg.data === 'object') {
+                setCoreStatus(msg.data as CoreStatus);
+              }
+              break;
+            }
+            case 'settings': {
+              if (msg.data && typeof msg.data === 'object') {
+                setServerSettings(msg.data as ServerSettings);
+              }
+              break;
+            }
+            case 'core_update': {
+              telemetryStore.setCoreUpdate((msg.data as CoreUpdateState) || null);
+              break;
+            }
+            case 'concord_state': {
+              const st = msg.data as {
+                connected?: boolean;
+                version?: ConcordVersion | null;
+                config?: ConcordConfig | null;
+              };
+              if (typeof st?.connected === 'boolean') {
+                setConcordConnected(st.connected);
+                if (!st.connected) telemetryStore.resetLiveStreams();
+              }
+              if (st?.version !== undefined) setConcordVersion(st.version);
+              if (st?.config !== undefined) setConcordConfig(st.config);
+              break;
+            }
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onclose = () => {
+        muxConnectedRef.current = false;
+        if (muxWsRef.current === ws) muxWsRef.current = null;
+        if (cancelled) return;
+        telemetryStore.setLogStreamStatus('disconnected');
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 2) {
+          setMuxFallbackActive(true);
+        }
+        const delayMs = Math.min(8000, 1000 * consecutiveFailures);
+        reconnectTimer = setTimeout(connect, delayMs);
+      };
+
+      ws.onerror = () => {
+        // handled by onclose
+      };
+    };
+
+    connect();
+    return () => {
+      cancelled = true;
+      muxConnectedRef.current = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (muxWsRef.current) {
+        try {
+          muxWsRef.current.onclose = null;
+          muxWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        muxWsRef.current = null;
+      }
+    };
+    // Intentionally only reconnect when api or mode changes; subscription updates use sendMuxSubscription()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, connSettings.mode]);
+
+  // =========================================================================
+  // DIRECT / REMOTE / FALLBACK WEBSOCKETS (Remote mode or legacy server)
+  // =========================================================================
+  const useDirectWs = connSettings.mode === 'remote' || muxFallbackActive;
+
+  useEffect(() => {
+    if (!useDirectWs) return;
+    if (!concordConnected || !pageVisible) {
+      if (!concordConnected) telemetryStore.resetLiveStreams();
+      return;
+    }
+
+    let closed = false;
+    const sockets: WebSocket[] = [];
+
+    const connectWs = (wsPath: string, onJson: (data: unknown) => void) => {
+      try {
+        const ws = new WebSocket(api.buildConcordWsUrl(wsPath));
+        sockets.push(ws);
+        ws.onmessage = (evt) => {
+          if (closed) return;
+          try {
+            onJson(JSON.parse(String(evt.data)));
+          } catch {
+            // ignore
+          }
+        };
+      } catch {
+        // ignore
+      }
+    };
+
+    connectWs('/traffic', (data) => {
+      const tick = data as TrafficTick;
+      if (typeof tick.up === 'number' && typeof tick.down === 'number') {
+        telemetryStore.pushTraffic(tick);
+      }
+    });
+
+    if (page === 'dashboard') {
+      connectWs('/memory', (data) => {
+        const mem = data as { inuse?: number };
+        if (typeof mem.inuse === 'number') {
+          telemetryStore.setMemory(mem.inuse);
+        }
+      });
+    }
+
+    const needConnections =
+      page === 'connections' ||
+      page === 'dashboard' ||
+      features.trafficStats ||
+      features.closedConnections;
+    if (needConnections) {
+      connectWs('/connections', (data) => {
+        telemetryStore.applyConnectionsSnapshot(data as ConnectionsSnapshot);
+      });
+    }
+
+    return () => {
+      closed = true;
+      for (const ws of sockets) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [
+    api,
+    concordConnected,
+    features.closedConnections,
+    features.trafficStats,
+    page,
+    pageVisible,
+    useDirectWs,
+  ]);
+
+  // Direct on-demand /logs WS (only in remote/fallback mode AND only when LogsPage is mounted!)
+  useEffect(() => {
+    if (!useDirectWs) return;
+    if (!concordConnected || !logConsumersActive || !pageVisible) {
+      telemetryStore.setLogStreamStatus('disconnected');
       return;
     }
     if (configuredLogLevel === 'silent' && !debugLogsActive) {
-      setLogStreamStatus('disconnected');
+      telemetryStore.setLogStreamStatus('disconnected');
       return;
     }
 
@@ -633,22 +712,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const connect = () => {
       if (cancelled) return;
-      setLogStreamStatus('connecting');
+      telemetryStore.setLogStreamStatus('connecting');
       try {
         ws = new WebSocket(api.buildConcordWsUrl(`/logs?level=${encodeURIComponent(logStreamLevel)}`));
       } catch {
-        setLogStreamStatus('disconnected');
+        telemetryStore.setLogStreamStatus('disconnected');
         return;
       }
-
       ws.onopen = () => {
         if (cancelled) return;
         attempt = 0;
-        setLogStreamStatus('connected');
+        telemetryStore.setLogStreamStatus('connected');
       };
-
       ws.onmessage = (evt) => {
-        if (cancelled || logsPausedRef.current) return;
+        if (cancelled) return;
         try {
           const data = JSON.parse(String(evt.data)) as {
             type?: string;
@@ -656,37 +733,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             payload?: string;
             message?: string;
           };
-          const rawLevel = (data.type || data.level || 'info').toLowerCase();
-          const normalizedType = rawLevel === 'warn' ? 'warning' : rawLevel;
-          const payload = data.payload || data.message || String(evt.data);
-          const entry: LogEntry = {
-            id: nextLogIdRef.current++,
-            time: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-            type: normalizedType,
-            payload,
-            source: 'concord',
-          };
-          setLogs((prev) => [entry, ...prev.slice(0, 499)]);
+          telemetryStore.enqueueLog(
+            data.type || data.level || 'info',
+            data.payload || data.message || String(evt.data),
+            'concord'
+          );
         } catch {
-          // ignore malformed frames
+          // ignore
         }
       };
-
-      ws.onerror = () => {
-        // onclose will handle reconnect
-      };
-
       ws.onclose = () => {
         if (cancelled) return;
-        setLogStreamStatus('disconnected');
+        telemetryStore.setLogStreamStatus('disconnected');
         attempt += 1;
-        const delayMs = Math.min(5000, 1000 * attempt);
-        reconnectTimer = setTimeout(connect, delayMs);
+        reconnectTimer = setTimeout(connect, Math.min(5000, 1000 * attempt));
       };
     };
 
     connect();
-
     return () => {
       cancelled = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -699,55 +763,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     };
-  }, [api, concordConnected, configuredLogLevel, debugLogsActive, logStreamLevel]);
-
-  const value: AppContextValue = {
-    page,
-    setPage,
-    theme,
-    setTheme,
-    seedColor,
-    setSeedColor,
-    connSettings,
-    setConnSettings,
-    features,
-    setFeature,
-    latencyConfig,
-    setLatencyConfig,
-    serverSettings,
-    updateServerSettings,
+  }, [
     api,
-    coreStatus,
-    concordVersion,
-    concordConfig,
     concordConnected,
-    trafficHistory,
-    currentTraffic,
-    memoryInUse,
-    connectionsSummary,
-    liveConnections,
-    closedConnections,
-    clearClosedConnections,
-    trafficAnalytics,
-    resetTrafficAnalytics,
-    netCheck,
-    netCheckLoading,
-    runNetCheck,
-    logs,
-    logsPaused,
-    setLogsPaused,
-    clearLogs,
-    reloadRecentLogs,
-    logStreamStatus,
-    logStreamLevel,
+    configuredLogLevel,
     debugLogsActive,
-    setDebugLogsActive,
-    refreshCoreState,
-    updateConcordConfig,
-    toasts,
-    pushToast,
-    dismissToast,
-  };
+    logConsumersActive,
+    logStreamLevel,
+    pageVisible,
+    useDirectWs,
+  ]);
+
+  // Memoized low-frequency context value (ZERO re-renders from traffic/memory/connections/logs!)
+  const value = useMemo<AppContextValue>(
+    () => ({
+      page,
+      setPage,
+      theme,
+      setTheme,
+      seedColor,
+      setSeedColor,
+      connSettings,
+      setConnSettings,
+      isStaticExternalUi,
+      features,
+      setFeature,
+      latencyConfig,
+      setLatencyConfig,
+      serverSettings,
+      updateServerSettings,
+      api,
+      coreStatus,
+      concordVersion,
+      concordConfig,
+      concordConnected,
+      reloadRecentLogs,
+      refreshCoreState,
+      updateConcordConfig,
+      toasts,
+      pushToast,
+      dismissToast,
+    }),
+    [
+      page,
+      theme,
+      setTheme,
+      seedColor,
+      setSeedColor,
+      connSettings,
+      setConnSettings,
+      isStaticExternalUi,
+      features,
+      setFeature,
+      latencyConfig,
+      setLatencyConfig,
+      serverSettings,
+      updateServerSettings,
+      api,
+      coreStatus,
+      concordVersion,
+      concordConfig,
+      concordConnected,
+      reloadRecentLogs,
+      refreshCoreState,
+      updateConcordConfig,
+      toasts,
+      pushToast,
+      dismissToast,
+    ]
+  );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };

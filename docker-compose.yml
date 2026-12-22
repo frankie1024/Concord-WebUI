@@ -1,4 +1,4 @@
-# 单容器内同时包含 Concord Rust 内核 (/usr/local/bin/concord) 与 FlClash 风格 WebUI
+# 极简 Alpine 单容器：内置 Concord musl Rust 内核 (/usr/local/bin/concord) + Go 控制面 + FlClash WebUI
 # 容器启动后会自动拉起 Concord 内核，并在宿主机网络开放以下端口：
 #   - 5080 : FlClash 风格 WebUI 面板 (http://<宿主机IP>:5080)
 #   - 7890 : Concord 混合代理端口 HTTP/SOCKS5 (以 config.yaml 中 mixed-port 为准)
@@ -20,6 +20,7 @@ services:
       - CONCORD_SECRET=                 # 可选：为 Concord external-controller 设置密钥
       - WEB_AUTH_TOKEN=                 # 可选：为 WebUI 与管理接口设置访问令牌
       - AUTO_START=true                 # 容器启动时自动启动 Concord Rust 内核
+      # - CONCORD_MEMORY_LIMIT=256MiB   # 可选：手动设置 Concord 内存上限（仅 <=512MiB 低配容器会自动启用）
     volumes:
       - ./data:/data                    # 持久化订阅列表、配置与运行数据
       - ./config:/data/concord          # 复用本地 ./config 目录（内含 config.yaml）

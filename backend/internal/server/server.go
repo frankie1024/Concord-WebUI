@@ -1,0 +1,731 @@
+package server
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/frankie1024/concord-webui/backend/internal/concord"
+	"github.com/frankie1024/concord-webui/backend/internal/config"
+	"github.com/frankie1024/concord-webui/backend/internal/override"
+	"github.com/frankie1024/concord-webui/backend/internal/profiles"
+	"github.com/frankie1024/concord-webui/backend/internal/proxy"
+	"github.com/frankie1024/concord-webui/backend/internal/settings"
+	"github.com/frankie1024/concord-webui/backend/internal/tools"
+	"github.com/frankie1024/concord-webui/backend/internal/updater"
+)
+
+type EnvironmentCapabilities struct {
+	InDocker          bool   `json:"inDocker"`
+	HasTunDevice      bool   `json:"hasTunDevice"`
+	HasNetAdmin       bool   `json:"hasNetAdmin"`
+	TunAvailable      bool   `json:"tunAvailable"`
+	ManagedController string `json:"managedController"`
+	HasEnvSecret      bool   `json:"hasEnvSecret"`
+}
+
+type SystemStatusResponse struct {
+	concord.CoreStatus
+	ActiveProfileID         *string                 `json:"activeProfileId"`
+	ActiveProfileName       *string                 `json:"activeProfileName"`
+	ActiveProfileType       *string                 `json:"activeProfileType"`
+	ActiveProfileUpdatedAt  *string                 `json:"activeProfileUpdatedAt"`
+	ActiveProfileProxyCount int                     `json:"activeProfileProxyCount"`
+	ActiveProfileRuleCount  int                     `json:"activeProfileRuleCount"`
+	LanIP                   *string                 `json:"lanIp"`
+	ServerMemoryBytes       uint64                  `json:"serverMemoryBytes"`
+	AuthRequired            bool                    `json:"authRequired"`
+	AppVersion              string                  `json:"appVersion"`
+	Capabilities            EnvironmentCapabilities `json:"capabilities"`
+	CoreUpdateAvailable     bool                    `json:"coreUpdateAvailable"`
+	LatestCoreTag           *string                 `json:"latestCoreTag"`
+	CoreUpdatePhase         string                  `json:"coreUpdatePhase"`
+}
+
+type Server struct {
+	cfg          config.AppConfig
+	concord      *concord.Manager
+	profiles     *profiles.Store
+	updater      *updater.Updater
+	settings     *settings.Store
+	concordProxy http.Handler
+	hub          *proxy.StreamHub
+
+	cachedCaps EnvironmentCapabilities
+
+	lanMu     sync.RWMutex
+	cachedLan *string
+	lanAt     time.Time
+
+	handler http.Handler
+}
+
+var (
+	capEffRe   = regexp.MustCompile(`(?m)^CapEff:\s*([0-9a-fA-F]+)`)
+	unsafeFile = regexp.MustCompile(`[\\/:*?"<>|]+`)
+)
+
+func New(
+	cfg config.AppConfig,
+	cm *concord.Manager,
+	ps *profiles.Store,
+	up *updater.Updater,
+	ss *settings.Store,
+) *Server {
+	s := &Server{
+		cfg:          cfg,
+		concord:      cm,
+		profiles:     ps,
+		updater:      up,
+		settings:     ss,
+		concordProxy: proxy.NewConcordHTTPProxy(cm),
+		cachedCaps:   detectEnvironmentCapabilitiesOnce(cfg),
+	}
+
+	s.hub = proxy.NewStreamHub(cm, func(includeOutput bool) any {
+		return s.buildSystemStatus(includeOutput)
+	})
+
+	// Wire event-driven pushes into the single multiplexed StreamHub
+	cm.SetOnChange(func() {
+		s.hub.BroadcastStatus()
+		s.hub.BroadcastConcordState()
+	})
+	ps.SetOnChange(func() {
+		s.hub.BroadcastStatus()
+	})
+	ss.SetOnChange(func(st settings.ServerSettings) {
+		s.hub.BroadcastSettings(st)
+	})
+	up.SetOnStateChange(func(st updater.CoreUpdateState) {
+		s.hub.BroadcastCoreUpdate(st)
+		s.hub.BroadcastStatus()
+	})
+
+	s.handler = s.buildHandler()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+func (s *Server) Stop() {
+	s.hub.Stop()
+}
+
+func detectEnvironmentCapabilitiesOnce(cfg config.AppConfig) EnvironmentCapabilities {
+	_, errDocker := os.Stat("/.dockerenv")
+	inDocker := errDocker == nil
+	hasTun := false
+	hasNetAdmin := false
+
+	if runtime.GOOS == "linux" {
+		if _, err := os.Stat("/dev/net/tun"); err == nil {
+			hasTun = true
+		}
+		if raw, err := os.ReadFile("/proc/self/status"); err == nil {
+			if m := capEffRe.FindSubmatch(raw); len(m) == 2 {
+				if val, err := strconv.ParseUint(string(m[1]), 16, 64); err == nil {
+					hasNetAdmin = (val & (1 << 12)) != 0 // CAP_NET_ADMIN = bit 12
+				}
+			}
+		}
+	}
+
+	return EnvironmentCapabilities{
+		InDocker:          inDocker,
+		HasTunDevice:      hasTun,
+		HasNetAdmin:       hasNetAdmin,
+		TunAvailable:      hasTun && hasNetAdmin,
+		ManagedController: cfg.ConcordController,
+		HasEnvSecret:      cfg.ConcordSecret != "",
+	}
+}
+
+func (s *Server) getLanIPCached() *string {
+	s.lanMu.RLock()
+	if time.Since(s.lanAt) < 30*time.Second {
+		v := s.cachedLan
+		s.lanMu.RUnlock()
+		return v
+	}
+	s.lanMu.RUnlock()
+
+	ip := detectLanIP()
+	s.lanMu.Lock()
+	s.cachedLan = ip
+	s.lanAt = time.Now()
+	s.lanMu.Unlock()
+	return ip
+}
+
+func detectLanIP() *string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var candidates []string
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() {
+			continue
+		}
+		v4 := ipNet.IP.To4()
+		if v4 == nil {
+			continue
+		}
+		candidates = append(candidates, v4.String())
+	}
+	for _, ip := range candidates {
+		if strings.HasPrefix(ip, "192.168.") || strings.HasPrefix(ip, "10.") {
+			cp := ip
+			return &cp
+		}
+	}
+	if len(candidates) > 0 {
+		cp := candidates[0]
+		return &cp
+	}
+	return nil
+}
+
+func readProcessRSSBytes() uint64 {
+	if runtime.GOOS == "linux" {
+		if raw, err := os.ReadFile("/proc/self/statm"); err == nil {
+			fields := strings.Fields(string(raw))
+			if len(fields) >= 2 {
+				if pages, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+					return pages * uint64(os.Getpagesize())
+				}
+			}
+		}
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return ms.Sys
+}
+
+func (s *Server) buildSystemStatus(includeOutput bool) SystemStatusResponse {
+	active := s.profiles.GetActive()
+	updAvail, latestTag, updPhase := s.updater.GetSummary()
+
+	resp := SystemStatusResponse{
+		CoreStatus:          s.concord.GetStatus(includeOutput),
+		LanIP:               s.getLanIPCached(),
+		ServerMemoryBytes:   readProcessRSSBytes(),
+		AuthRequired:        s.cfg.WebAuthToken != "",
+		AppVersion:          config.AppVersion,
+		Capabilities:        s.cachedCaps,
+		CoreUpdateAvailable: updAvail,
+		LatestCoreTag:       latestTag,
+		CoreUpdatePhase:     updPhase,
+	}
+	if active != nil {
+		id := active.ID
+		name := active.Name
+		typ := active.Type
+		upd := active.UpdatedAt
+		resp.ActiveProfileID = &id
+		resp.ActiveProfileName = &name
+		resp.ActiveProfileType = &typ
+		resp.ActiveProfileUpdatedAt = &upd
+		resp.ActiveProfileProxyCount = active.ProxyCount
+		resp.ActiveProfileRuleCount = active.RuleCount
+	}
+	return resp
+}
+
+func safeTokenEquals(a, b string) bool {
+	if a == "" || b == "" || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *Server) checkAuth(r *http.Request) bool {
+	if s.cfg.WebAuthToken == "" {
+		return true
+	}
+	auth := r.Header.Get("Authorization")
+	if strings.HasPrefix(auth, "Bearer ") {
+		if safeTokenEquals(strings.TrimPrefix(auth, "Bearer "), s.cfg.WebAuthToken) {
+			return true
+		}
+	}
+	if q := r.URL.Query().Get("web_token"); q != "" {
+		if safeTokenEquals(q, s.cfg.WebAuthToken) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+}
+
+func (s *Server) buildHandler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Unauthenticated health probe
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"service": "concord-webui",
+			"version": config.AppVersion,
+		})
+	})
+
+	// Multiplexed WebSocket hub (single WS per tab!)
+	mux.HandleFunc("GET /api/stream", func(w http.ResponseWriter, r *http.Request) {
+		if !s.checkAuth(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED", "message": "Invalid or missing web access token"})
+			return
+		}
+		s.hub.ServeMuxWS(w, r)
+	})
+
+	// System status
+	mux.HandleFunc("GET /api/system/status", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		includeOutput := r.URL.Query().Get("includeOutput") == "1" || r.URL.Query().Get("includeOutput") == "true"
+		writeJSON(w, http.StatusOK, s.buildSystemStatus(includeOutput))
+	}))
+
+	// Core lifecycle
+	mux.HandleFunc("POST /api/core/start", s.withAuth(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.concord.Start(false))
+	}))
+	mux.HandleFunc("POST /api/core/stop", s.withAuth(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.concord.Stop())
+	}))
+	mux.HandleFunc("POST /api/core/restart", s.withAuth(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.concord.Restart())
+	}))
+	mux.HandleFunc("GET /api/core/logs/recent", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		limit := 300
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				limit = n
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"logs": s.concord.GetRecentLogs(limit)})
+	}))
+	mux.HandleFunc("POST /api/core/validate", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Content string `json:"content"`
+		}
+		if err := readJSONBody(r, &body); err != nil || strings.TrimSpace(body.Content) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "YAML content is required"})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.concord.ValidateConfig(body.Content))
+	}))
+
+	// Core updater
+	mux.HandleFunc("GET /api/core/update/status", s.withAuth(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.updater.GetState())
+	}))
+	mux.HandleFunc("POST /api/core/update/check", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		st, err := s.updater.CheckForUpdates(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		checkedAt := ""
+		if st.LastCheckedAt != nil {
+			checkedAt = *st.LastCheckedAt
+		}
+		s.settings.RecordCoreCheck(checkedAt)
+		writeJSON(w, http.StatusOK, st)
+	}))
+	mux.HandleFunc("POST /api/core/update/apply", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tag string `json:"tag"`
+		}
+		_ = readJSONBody(r, &body)
+		st, err := s.updater.StartUpdateAsync(body.Tag)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, st)
+	}))
+	mux.HandleFunc("POST /api/core/update/rollback", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Target string `json:"target"`
+		}
+		_ = readJSONBody(r, &body)
+		target := "backup"
+		if body.Target == "bundled" {
+			target = "bundled"
+		}
+		st, err := s.updater.Rollback(target)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	}))
+
+	// Profiles CRUD & overrides
+	mux.HandleFunc("GET /api/profiles", s.withAuth(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"profiles": s.profiles.List()})
+	}))
+	mux.HandleFunc("GET /api/profiles/{id}/content", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		content, err := s.profiles.GetContent(id)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": id, "content": content})
+	}))
+	mux.HandleFunc("GET /api/profiles/{id}/runtime", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		rt, err := s.profiles.GetRuntimeContent(id, nil, false)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":          id,
+			"name":        rt.Name,
+			"active":      rt.Active,
+			"hasOverride": rt.HasOverride,
+			"content":     rt.Content,
+		})
+	}))
+	mux.HandleFunc("POST /api/profiles/{id}/override/preview", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var body struct {
+			Override *override.ProfileOverride `json:"override"`
+			Validate bool                      `json:"validate"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		rt, err := s.profiles.GetRuntimeContent(id, body.Override, true)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		resp := map[string]any{
+			"id":          id,
+			"name":        rt.Name,
+			"active":      rt.Active,
+			"hasOverride": rt.HasOverride,
+			"content":     rt.Content,
+		}
+		if body.Validate {
+			if valRes, err := s.profiles.ValidateOverrideDraft(id, body.Override); err == nil {
+				resp["validation"] = valRes
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}))
+	mux.HandleFunc("GET /api/profiles/{id}/export", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		meta := s.profiles.GetByID(id)
+		if meta == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Profile not found"})
+			return
+		}
+		kind := r.URL.Query().Get("kind")
+		var (
+			content string
+			err     error
+		)
+		if kind == "runtime" {
+			var rt profiles.RuntimeResult
+			rt, err = s.profiles.GetRuntimeContent(id, nil, false)
+			content = rt.Content
+		} else {
+			content, err = s.profiles.GetContent(id)
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		base := strings.TrimSpace(unsafeFile.ReplaceAllString(meta.Name, "_"))
+		if base == "" {
+			base = meta.ID
+		}
+		filename := base + ".yaml"
+		if kind == "runtime" {
+			filename = base + ".runtime.yaml"
+		}
+		asciiName := strings.Map(func(c rune) rune {
+			if c >= 0x20 && c <= 0x7E && c != '"' {
+				return c
+			}
+			return '_'
+		}, filename)
+		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(filename)))
+		_, _ = io.WriteString(w, content)
+	}))
+	mux.HandleFunc("POST /api/profiles/import-url", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			URL                       string `json:"url"`
+			Name                      string `json:"name"`
+			Activate                  bool   `json:"activate"`
+			AutoUpdate                *bool  `json:"autoUpdate"`
+			AutoUpdateDurationMinutes *int   `json:"autoUpdateDurationMinutes"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		created, err := s.profiles.ImportFromURL(r.Context(), body.URL, body.Name, profiles.ImportOptions{
+			AutoUpdate:                body.AutoUpdate,
+			AutoUpdateDurationMinutes: body.AutoUpdateDurationMinutes,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.Activate {
+			if act, err := s.profiles.Activate(created.ID); err == nil {
+				created = act
+			} else {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"profile": created})
+	}))
+	mux.HandleFunc("POST /api/profiles/create", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name     string `json:"name"`
+			Content  string `json:"content"`
+			Activate bool   `json:"activate"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		created, err := s.profiles.CreateFromContent(body.Name, body.Content)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.Activate {
+			if act, err := s.profiles.Activate(created.ID); err == nil {
+				created = act
+			} else {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"profile": created})
+	}))
+	mux.HandleFunc("PUT /api/profiles/{id}", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		var rawMap map[string]json.RawMessage
+		if err := json.Unmarshal(rawBody, &rawMap); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		var patch profiles.UpdatePatch
+		if err := json.Unmarshal(rawBody, &patch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		_, patch.HasOverrideField = rawMap["override"]
+		updated, err := s.profiles.Update(id, patch)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"profile": updated})
+	}))
+	mux.HandleFunc("POST /api/profiles/{id}/refresh", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		updated, err := s.profiles.Refresh(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"profile": updated})
+	}))
+	mux.HandleFunc("POST /api/profiles/{id}/activate", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		active, err := s.profiles.Activate(r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"profile": active, "core": s.concord.GetStatus(false)})
+	}))
+	mux.HandleFunc("DELETE /api/profiles/{id}", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.profiles.Remove(r.PathValue("id")); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+
+	// Server settings
+	mux.HandleFunc("GET /api/settings", s.withAuth(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.settings.Get())
+	}))
+	mux.HandleFunc("PUT /api/settings", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		var patch settings.Patch
+		if err := readJSONBody(r, &patch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		updated, err := s.settings.Update(patch)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+	}))
+
+	// Netcheck probe
+	mux.HandleFunc("GET /api/tools/netcheck", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, tools.RunNetCheck(r.Context(), s.concord))
+	}))
+
+	// Reverse proxy to Concord REST & Legacy WS (/api/concord/*) — ZERO body re-parsing!
+	mux.Handle("/api/concord/", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if isWebSocketUpgrade(r) {
+			s.hub.ServeLegacyConcordWS(w, r)
+			return
+		}
+		s.concordProxy.ServeHTTP(w, r)
+	}))
+
+	// Static WebUI hosting with zero-CPU pre-compressed Brotli/Gzip + immutable /assets/* cache
+	mux.Handle("/", s.staticHandler())
+
+	return mux
+}
+
+func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.checkAuth(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error":   "UNAUTHORIZED",
+				"message": "Invalid or missing web access token",
+			})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) staticHandler() http.Handler {
+	distDir := s.cfg.WebDistDir
+	indexFile := filepath.Join(distDir, "index.html")
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not Found"})
+			return
+		}
+
+		if st, err := os.Stat(distDir); err != nil || !st.IsDir() {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, "Concord WebUI Go server is running. Build web/dist to serve the WebUI.")
+			return
+		}
+
+		cleanPath := path.Clean("/" + r.URL.Path)
+		if cleanPath == "/" {
+			servePrecompressedFile(w, r, indexFile, "no-cache")
+			return
+		}
+
+		fullPath := filepath.Join(distDir, filepath.FromSlash(cleanPath))
+		// Prevent path traversal
+		rel, err := filepath.Rel(distDir, fullPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			http.NotFound(w, r)
+			return
+		}
+
+		if st, err := os.Stat(fullPath); err == nil && !st.IsDir() {
+			cc := "public, max-age=3600"
+			if strings.HasPrefix(cleanPath, "/assets/") {
+				cc = "public, max-age=31536000, immutable"
+			}
+			servePrecompressedFile(w, r, fullPath, cc)
+			return
+		}
+
+		// SPA fallback to index.html
+		servePrecompressedFile(w, r, indexFile, "no-cache")
+	})
+}
+
+func servePrecompressedFile(w http.ResponseWriter, r *http.Request, filePath, cacheControl string) {
+	ext := strings.ToLower(filepath.Ext(filePath))
+	ct := mime.TypeByExtension(ext)
+	if ct == "" {
+		switch ext {
+		case ".js", ".mjs":
+			ct = "application/javascript; charset=utf-8"
+		case ".css":
+			ct = "text/css; charset=utf-8"
+		case ".html":
+			ct = "text/html; charset=utf-8"
+		case ".svg":
+			ct = "image/svg+xml"
+		}
+	}
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Add("Vary", "Accept-Encoding")
+
+	ae := r.Header.Get("Accept-Encoding")
+	if strings.Contains(ae, "br") {
+		if _, err := os.Stat(filePath + ".br"); err == nil {
+			w.Header().Set("Content-Encoding", "br")
+			http.ServeFile(w, r, filePath+".br")
+			return
+		}
+	}
+	if strings.Contains(ae, "gzip") {
+		if _, err := os.Stat(filePath + ".gz"); err == nil {
+			w.Header().Set("Content-Encoding", "gzip")
+			http.ServeFile(w, r, filePath+".gz")
+			return
+		}
+	}
+	http.ServeFile(w, r, filePath)
+}
+
+func readJSONBody(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 16<<20))
+	return dec.Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

@@ -14,9 +14,29 @@ import {
   Settings,
   Sun,
 } from 'lucide-react';
+import { prefetchNavPage } from '../App';
 import { useApp } from '../store/appStore';
+import { useTraffic } from '../store/telemetryStore';
 import type { NavPage } from '../types';
 import { formatSpeed } from '../utils/format';
+
+const SidebarTrafficPill: React.FC = React.memo(() => {
+  const { current } = useTraffic();
+  return (
+    <div className="px-3 py-2 rounded-2xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)] text-xs tabular-nums">
+      <div className="flex items-center justify-between text-[var(--md-text-muted)]">
+        <span>下行</span>
+        <span className="font-semibold text-[var(--md-text)]">{formatSpeed(current.down)}</span>
+      </div>
+      <div className="flex items-center justify-between text-[var(--md-text-muted)] mt-1">
+        <span>上行</span>
+        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+          {formatSpeed(current.up)}
+        </span>
+      </div>
+    </div>
+  );
+});
 
 interface NavItem {
   id: NavPage;
@@ -45,8 +65,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     coreStatus,
     concordVersion,
     concordConnected,
-    currentTraffic,
     connSettings,
+    isStaticExternalUi,
     api,
     refreshCoreState,
     pushToast,
@@ -55,8 +75,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   const visibleNavItems = useMemo(
-    () => NAV_ITEMS.filter((item) => item.id !== 'dns' || features.dnsQuery),
-    [features.dnsQuery]
+    () =>
+      NAV_ITEMS.filter((item) => {
+        if (item.id === 'dns' && !features.dnsQuery) return false;
+        if (item.id === 'profiles' && isStaticExternalUi) return false;
+        return true;
+      }),
+    [features.dnsQuery, isStaticExternalUi]
   );
 
   const mobilePrimaryItems = visibleNavItems.slice(0, 4);
@@ -143,6 +168,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               <button
                 key={item.id}
                 onClick={() => setPage(item.id)}
+                onMouseEnter={() => prefetchNavPage(item.id)}
+                onFocus={() => prefetchNavPage(item.id)}
                 className={`group flex items-center gap-3 px-3.5 py-2.5 rounded-full text-sm font-medium transition-all cursor-pointer ${
                   active
                     ? 'shadow-xs'
@@ -171,22 +198,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           })}
         </nav>
 
-        {/* Bottom Live Traffic & Core Toggle Pill (FlClash FAB-inspired) */}
+        {/* Bottom Live Traffic & Core Toggle Pill (isolated subscriber) */}
         <div className="mt-3 pt-3 border-t border-[var(--md-outline-variant)] space-y-2.5">
-          <div className="px-3 py-2 rounded-2xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)] text-xs tabular-nums">
-            <div className="flex items-center justify-between text-[var(--md-text-muted)]">
-              <span>下行</span>
-              <span className="font-semibold text-[var(--md-text)]">
-                {formatSpeed(currentTraffic.down)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[var(--md-text-muted)] mt-1">
-              <span>上行</span>
-              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                {formatSpeed(currentTraffic.up)}
-              </span>
-            </div>
-          </div>
+          <SidebarTrafficPill />
 
           <div className="flex items-center gap-2">
             <button

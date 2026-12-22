@@ -6,7 +6,7 @@ interface MiniWaveChartProps {
   height?: number;
 }
 
-export const MiniWaveChart: React.FC<MiniWaveChartProps> = ({
+export const MiniWaveChart: React.FC<MiniWaveChartProps> = React.memo(({
   values,
   color = 'var(--md-primary)',
   height = 56,
@@ -61,4 +61,4 @@ export const MiniWaveChart: React.FC<MiniWaveChartProps> = ({
       />
     </svg>
   );
-};
+});

@@ -14,6 +14,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../store/appStore';
+import { useCoreUpdatePush } from '../store/telemetryStore';
 import type { CoreUpdatePhase, CoreUpdateState } from '../types';
 import { formatBytes, formatRelativeTime } from '../utils/format';
 
@@ -60,12 +61,30 @@ export const CoreUpdateCard: React.FC = () => {
     pushToast,
   } = useApp();
 
+  const pushedUpdate = useCoreUpdatePush();
   const [state, setState] = useState<CoreUpdateState | null>(null);
   const [checking, setChecking] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [releasesOpen, setReleasesOpen] = useState(false);
   const [mirrorDraft, setMirrorDraft] = useState(serverSettings?.githubProxyUrl || '');
   const prevPhaseRef = useRef<CoreUpdatePhase>('idle');
+
+  // Consume real-time WS push updates from /api/stream (eliminates 700ms polling)
+  useEffect(() => {
+    if (!pushedUpdate) return;
+    setState(pushedUpdate);
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = pushedUpdate.phase;
+    if (ACTIVE_PHASES.has(prev) && !ACTIVE_PHASES.has(pushedUpdate.phase)) {
+      if (pushedUpdate.phase === 'success') {
+        pushToast(pushedUpdate.message || 'Concord 内核已更新', 'success');
+        void refreshCoreState();
+      } else if (pushedUpdate.phase === 'error' && pushedUpdate.error) {
+        pushToast(pushedUpdate.error, 'error');
+        void refreshCoreState();
+      }
+    }
+  }, [pushedUpdate, pushToast, refreshCoreState]);
 
   useEffect(() => {
     if (serverSettings) {
@@ -101,14 +120,14 @@ export const CoreUpdateCard: React.FC = () => {
 
   const isBusy = Boolean(state && ACTIVE_PHASES.has(state.phase));
 
-  // Poll rapidly while an update or rollback is in progress
+  // Fallback poll only when WS push isn't active while an update or rollback is in progress
   useEffect(() => {
-    if (!isBusy) return;
+    if (!isBusy || pushedUpdate) return;
     const timer = setInterval(() => {
       void fetchStatus();
-    }, 700);
+    }, 1000);
     return () => clearInterval(timer);
-  }, [isBusy, fetchStatus]);
+  }, [isBusy, pushedUpdate, fetchStatus]);
 
   if (connSettings.mode !== 'managed') {
     return null;

@@ -1,8 +1,9 @@
 node_modules
-server/node_modules
 web/node_modules
-server/dist
 web/dist
+web/dist-static
+backend/bin
+concord-webui-static.tar.gz
 data
 config
 .git

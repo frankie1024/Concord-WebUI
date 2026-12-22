@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, RotateCcw } from 'lucide-react';
 import { useApp } from '../store/appStore';
+import { telemetryStore, useTrafficAnalytics } from '../store/telemetryStore';
 import { formatBytes } from '../utils/format';
 
 type StatTab = 'proxy' | 'host' | 'rule';
 
-export const TrafficStatsCard: React.FC = () => {
-  const { trafficAnalytics, resetTrafficAnalytics, pushToast } = useApp();
+export const TrafficStatsCard: React.FC = React.memo(() => {
+  const { pushToast } = useApp();
+  const trafficAnalytics = useTrafficAnalytics();
   const [tab, setTab] = useState<StatTab>('proxy');
 
   const rows = useMemo(() => {
@@ -33,7 +35,7 @@ export const TrafficStatsCard: React.FC = () => {
   const grandTotal = trafficAnalytics.totalDownload + trafficAnalytics.totalUpload;
 
   const handleReset = () => {
-    resetTrafficAnalytics();
+    telemetryStore.resetTrafficAnalytics();
     pushToast('已重置本机流量统计', 'info');
   };
 
@@ -124,4 +126,4 @@ export const TrafficStatsCard: React.FC = () => {
       )}
     </section>
   );
-};
+});

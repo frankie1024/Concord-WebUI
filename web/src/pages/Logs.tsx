@@ -1,35 +1,33 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Info, Pause, Play, RefreshCw, Search, Trash2, WifiOff } from 'lucide-react';
+import { VirtualList } from '../components/VirtualList';
 import { useApp } from '../store/appStore';
+import { telemetryStore, useLogsState } from '../store/telemetryStore';
 
 const LEVELS = ['all', 'debug', 'info', 'warning', 'error'] as const;
 
 export const LogsPage: React.FC = () => {
-  const {
-    connSettings,
-    concordConnected,
-    concordConfig,
-    logs,
-    logsPaused,
-    setLogsPaused,
-    clearLogs,
-    reloadRecentLogs,
-    logStreamStatus,
-    logStreamLevel,
-    setDebugLogsActive,
-  } = useApp();
+  const { connSettings, concordConnected, concordConfig, reloadRecentLogs } = useApp();
+  const { items: logs, paused: logsPaused, status: logStreamStatus, level: logStreamLevel } =
+    useLogsState();
 
   const [levelFilter, setLevelFilter] = useState<(typeof LEVELS)[number]>('all');
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [reloadingHistory, setReloadingHistory] = useState(false);
 
-  // Only request ?level=debug while the user is actively viewing the DEBUG tab on this page
+  // On-demand log stream retention: ONLY subscribe to /logs while LogsPage is mounted!
   useEffect(() => {
-    setDebugLogsActive(levelFilter === 'debug');
+    return telemetryStore.retainLogStream();
+  }, []);
+
+  // Only request ?level=debug while the user is actively viewing the DEBUG tab
+  useEffect(() => {
+    telemetryStore.setDebugLogsActive(levelFilter === 'debug');
     return () => {
-      setDebugLogsActive(false);
+      telemetryStore.setDebugLogsActive(false);
     };
-  }, [levelFilter, setDebugLogsActive]);
+  }, [levelFilter]);
 
   const handleReloadHistory = async () => {
     setReloadingHistory(true);
@@ -41,13 +39,13 @@ export const LogsPage: React.FC = () => {
   };
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return logs.filter((item) => {
       if (levelFilter !== 'all' && item.type !== levelFilter) return false;
       if (q && !item.payload.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [logs, levelFilter, search]);
+  }, [logs, levelFilter, deferredSearch]);
 
   const badgeStyle = (type: string) => {
     switch (type) {
@@ -153,7 +151,7 @@ export const LogsPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setLogsPaused(!logsPaused)}
+            onClick={() => telemetryStore.setLogsPaused(!logsPaused)}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer"
           >
             {logsPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
@@ -161,7 +159,7 @@ export const LogsPage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={clearLogs}
+            onClick={() => telemetryStore.clearLogs()}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -181,7 +179,7 @@ export const LogsPage: React.FC = () => {
         </div>
       )}
 
-      <div className="md-card p-3 font-mono text-xs space-y-1.5 max-h-[68vh] overflow-y-auto">
+      <div className="md-card p-3 font-mono text-xs">
         {filtered.length === 0 ? (
           <div className="p-8 text-center font-sans text-sm text-[var(--md-text-muted)] space-y-2">
             {logs.length > 0 ? (
@@ -197,24 +195,29 @@ export const LogsPage: React.FC = () => {
             )}
           </div>
         ) : (
-          filtered.map((entry) => (
-            <div
-              key={entry.id}
-              className="flex items-start gap-2.5 px-3 py-1.5 rounded-xl hover:bg-[var(--md-surface-low)]"
-            >
-              <span className="text-[11px] text-[var(--md-text-muted)] tabular-nums shrink-0">
-                {entry.time}
-              </span>
-              <span
-                className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-md shrink-0 ${badgeStyle(
-                  entry.type
-                )}`}
-              >
-                {entry.type}
-              </span>
-              <span className="break-all leading-relaxed">{entry.payload}</span>
-            </div>
-          ))
+          <VirtualList
+            items={filtered}
+            itemHeight={34}
+            maxHeight="66vh"
+            getKey={(entry) => entry.id}
+            renderItem={(entry) => (
+              <div className="h-full flex items-center gap-2.5 px-3 rounded-xl hover:bg-[var(--md-surface-low)] overflow-hidden">
+                <span className="text-[11px] text-[var(--md-text-muted)] tabular-nums shrink-0">
+                  {entry.time}
+                </span>
+                <span
+                  className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-md shrink-0 ${badgeStyle(
+                    entry.type
+                  )}`}
+                >
+                  {entry.type}
+                </span>
+                <span className="truncate" title={entry.payload}>
+                  {entry.payload}
+                </span>
+              </div>
+            )}
+          />
         )}
       </div>
     </div>

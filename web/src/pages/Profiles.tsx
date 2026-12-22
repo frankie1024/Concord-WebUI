@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Code2,
@@ -13,11 +13,24 @@ import {
   X,
 } from 'lucide-react';
 import { ProfileActionMenu } from '../components/profiles/ProfileActionMenu';
-import { ProfileEditModal } from '../components/profiles/ProfileEditModal';
-import { ProfileOverrideModal } from '../components/profiles/ProfileOverrideModal';
-import { ProfileQrModal } from '../components/profiles/ProfileQrModal';
-import { ProfileRuntimeModal } from '../components/profiles/ProfileRuntimeModal';
 import { useApp } from '../store/appStore';
+
+const ProfileEditModal = lazy(() =>
+  import('../components/profiles/ProfileEditModal').then((m) => ({ default: m.ProfileEditModal }))
+);
+const ProfileOverrideModal = lazy(() =>
+  import('../components/profiles/ProfileOverrideModal').then((m) => ({
+    default: m.ProfileOverrideModal,
+  }))
+);
+const ProfileQrModal = lazy(() =>
+  import('../components/profiles/ProfileQrModal').then((m) => ({ default: m.ProfileQrModal }))
+);
+const ProfileRuntimeModal = lazy(() =>
+  import('../components/profiles/ProfileRuntimeModal').then((m) => ({
+    default: m.ProfileRuntimeModal,
+  }))
+);
 import type {
   ProfileMeta,
   ProfileOverride,
@@ -701,52 +714,54 @@ export const ProfilesPage: React.FC = () => {
         />
       )}
 
-      {/* Profile Metadata Edit Modal (编辑) */}
-      {editingMetaProfile && (
-        <ProfileEditModal
-          profile={editingMetaProfile}
-          submitting={submitting}
-          onClose={() => setEditingMetaProfile(null)}
-          onSave={handleSaveMetaEdit}
-          onOpenYamlEditor={() => {
-            const target = editingMetaProfile;
-            setEditingMetaProfile(null);
-            void handleOpenYamlEdit(target);
-          }}
-        />
-      )}
+      {/* Profile Metadata Edit Modal (lazy) */}
+      <Suspense fallback={null}>
+        {editingMetaProfile && (
+          <ProfileEditModal
+            profile={editingMetaProfile}
+            submitting={submitting}
+            onClose={() => setEditingMetaProfile(null)}
+            onSave={handleSaveMetaEdit}
+            onOpenYamlEditor={() => {
+              const target = editingMetaProfile;
+              setEditingMetaProfile(null);
+              void handleOpenYamlEdit(target);
+            }}
+          />
+        )}
 
-      {/* Profile Extensions / Override Modal (扩展) */}
-      {overrideProfile && (
-        <ProfileOverrideModal
-          profile={overrideProfile}
-          submitting={submitting}
-          onClose={() => setOverrideProfile(null)}
-          onSave={handleSaveOverride}
-          onPreview={handlePreviewOverride}
-          onValidate={handleValidateOverride}
-        />
-      )}
+        {/* Profile Extensions / Override Modal (lazy) */}
+        {overrideProfile && (
+          <ProfileOverrideModal
+            profile={overrideProfile}
+            submitting={submitting}
+            onClose={() => setOverrideProfile(null)}
+            onSave={handleSaveOverride}
+            onPreview={handlePreviewOverride}
+            onValidate={handleValidateOverride}
+          />
+        )}
 
-      {/* Runtime Config Viewer Modal (运行时配置) */}
-      {runtimeView && (
-        <ProfileRuntimeModal
-          runtime={runtimeView.data}
-          isPreview={runtimeView.isPreview}
-          onClose={() => setRuntimeView(null)}
-          onValidate={handleValidateContent}
-          onToast={pushToast}
-        />
-      )}
+        {/* Runtime Config Viewer Modal (lazy) */}
+        {runtimeView && (
+          <ProfileRuntimeModal
+            runtime={runtimeView.data}
+            isPreview={runtimeView.isPreview}
+            onClose={() => setRuntimeView(null)}
+            onValidate={handleValidateContent}
+            onToast={pushToast}
+          />
+        )}
 
-      {/* QR Code Modal (二维码) */}
-      {qrProfile && (
-        <ProfileQrModal
-          profile={qrProfile}
-          onClose={() => setQrProfile(null)}
-          onToast={pushToast}
-        />
-      )}
+        {/* QR Code Modal (lazy - isolates qrcode library from main bundle!) */}
+        {qrProfile && (
+          <ProfileQrModal
+            profile={qrProfile}
+            onClose={() => setQrProfile(null)}
+            onToast={pushToast}
+          />
+        )}
+      </Suspense>
 
       {/* Import Subscription URL Modal */}
       {showUrlModal && (

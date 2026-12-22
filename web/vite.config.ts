@@ -2,7 +2,10 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const isStaticUi = process.env.VITE_STATIC_UI === 'true';
+
 export default defineConfig({
+  base: isStaticUi ? './' : '/',
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
@@ -15,7 +18,17 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: 'dist',
+    outDir: isStaticUi ? 'dist-static' : 'dist',
     emptyOutDir: true,
+    target: 'es2022',
+    cssCodeSplit: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
   },
 });

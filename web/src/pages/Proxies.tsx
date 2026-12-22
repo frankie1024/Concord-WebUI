@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronsDownUp,
@@ -12,7 +12,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '../store/appStore';
-import type { ProxyItem, ProxyProvider } from '../types';
+import { telemetryStore, usePageCache } from '../store/telemetryStore';
+import type { ProxyItem } from '../types';
 import {
   extractGroupGlyph,
   formatBytes,
@@ -20,6 +21,20 @@ import {
   getLatestDelay,
   isProxyGroupType,
 } from '../utils/format';
+
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return isDesktop;
+}
 
 type SortMode = 'default' | 'latency' | 'name';
 
@@ -72,11 +87,14 @@ export const ProxiesPage: React.FC = () => {
     pushToast,
   } = useApp();
 
-  const [proxiesMap, setProxiesMap] = useState<Record<string, ProxyItem>>({});
-  const [providers, setProviders] = useState<ProxyProvider[]>([]);
+  const pageCache = usePageCache();
+  const proxiesMap = pageCache.proxiesMap;
+  const providers = pageCache.proxyProviders;
+  const isDesktop = useIsDesktop();
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [sortMode, setSortMode] = useState<SortMode>('default');
   const [hideUnavailable, setHideUnavailable] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -95,15 +113,17 @@ export const ProxiesPage: React.FC = () => {
         api.getProxies(),
         api.getProxyProviders(),
       ]);
-      if (proxiesRes.status === 'fulfilled') {
-        setProxiesMap(proxiesRes.value.proxies || {});
-      }
-      if (providersRes.status === 'fulfilled') {
-        const list = Object.values(providersRes.value.providers || {}).filter(
-          (p) => p.vehicleType !== 'Compatible'
-        );
-        setProviders(list);
-      }
+      const nextProxies =
+        proxiesRes.status === 'fulfilled'
+          ? proxiesRes.value.proxies || {}
+          : telemetryStore.getPageCache().proxiesMap;
+      const nextProviders =
+        providersRes.status === 'fulfilled'
+          ? Object.values(providersRes.value.providers || {}).filter(
+              (p) => p.vehicleType !== 'Compatible'
+            )
+          : undefined;
+      telemetryStore.setProxiesCache(nextProxies, nextProviders);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '加载代理节点失败', 'error');
     } finally {
@@ -112,8 +132,12 @@ export const ProxiesPage: React.FC = () => {
   }, [api, concordConnected, pushToast]);
 
   useEffect(() => {
-    void loadProxies();
-  }, [loadProxies]);
+    if (!concordConnected) return;
+    const isStale = Date.now() - telemetryStore.getPageCache().proxiesFetchedAt > 15_000;
+    if (isStale) {
+      void loadProxies();
+    }
+  }, [concordConnected, loadProxies]);
 
   const groups = useMemo(() => {
     const all = Object.values(proxiesMap);
@@ -141,7 +165,7 @@ export const ProxiesPage: React.FC = () => {
   const getFilteredNodes = useCallback(
     (group: ProxyItem) => {
       if (!group.all) return [];
-      const q = search.trim().toLowerCase();
+      const q = deferredSearch.trim().toLowerCase();
       const groupMatches = q ? group.name.toLowerCase().includes(q) : false;
 
       let items = group.all.map((name) => ({
@@ -174,17 +198,17 @@ export const ProxiesPage: React.FC = () => {
 
       return items;
     },
-    [proxiesMap, search, hideUnavailable, sortMode]
+    [proxiesMap, deferredSearch, hideUnavailable, sortMode]
   );
 
   // Filter out empty groups when searching
   const visibleGroups = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     if (!q) return groups;
     return groups.filter(
       (g) => g.name.toLowerCase().includes(q) || getFilteredNodes(g).length > 0
     );
-  }, [groups, search, getFilteredNodes]);
+  }, [groups, deferredSearch, getFilteredNodes]);
 
   // Two independent vertical masonry columns (left: 0,2,4... right: 1,3,5...)
   const { leftColumn, rightColumn } = useMemo(() => {
@@ -225,13 +249,17 @@ export const ProxiesPage: React.FC = () => {
   };
 
   const handleSelectNode = async (groupName: string, nodeName: string) => {
+    const prevNow = proxiesMap[groupName]?.now;
+    // Optimistic UI update (0ms perceived latency)
+    telemetryStore.patchProxiesMap((prev) =>
+      prev[groupName] ? { ...prev, [groupName]: { ...prev[groupName], now: nodeName } } : prev
+    );
     try {
       await api.selectProxy(groupName, nodeName);
-      setProxiesMap((prev) => ({
-        ...prev,
-        [groupName]: { ...prev[groupName], now: nodeName },
-      }));
     } catch (err) {
+      telemetryStore.patchProxiesMap((prev) =>
+        prev[groupName] ? { ...prev, [groupName]: { ...prev[groupName], now: prevNow } } : prev
+      );
       pushToast(err instanceof Error ? err.message : '切换节点失败', 'error');
     }
   };
@@ -257,29 +285,28 @@ export const ProxiesPage: React.FC = () => {
     setTestingNodes((prev) => ({ ...prev, [nodeName]: true }));
     try {
       const res = await api.testProxyDelay(nodeName, latencyConfig.url, latencyConfig.timeout);
-      setProxiesMap((prev) => {
+      const nowIso = new Date().toISOString();
+      telemetryStore.patchProxiesMap((prev) => {
         const existing = prev[nodeName];
         if (!existing) return prev;
         return {
           ...prev,
           [nodeName]: {
             ...existing,
-            history: [
-              ...(existing.history || []),
-              { time: new Date().toISOString(), delay: res.delay },
-            ],
+            history: [...(existing.history || []), { time: nowIso, delay: res.delay }],
           },
         };
       });
     } catch {
-      setProxiesMap((prev) => {
+      const nowIso = new Date().toISOString();
+      telemetryStore.patchProxiesMap((prev) => {
         const existing = prev[nodeName];
         if (!existing) return prev;
         return {
           ...prev,
           [nodeName]: {
             ...existing,
-            history: [...(existing.history || []), { time: new Date().toISOString(), delay: 0 }],
+            history: [...(existing.history || []), { time: nowIso, delay: 0 }],
           },
         };
       });
@@ -292,8 +319,25 @@ export const ProxiesPage: React.FC = () => {
     e.stopPropagation();
     setTestingGroups((prev) => ({ ...prev, [groupName]: true }));
     try {
-      await api.testGroupDelay(groupName, latencyConfig.url, latencyConfig.timeout);
-      await loadProxies();
+      const delays = await api.testGroupDelay(groupName, latencyConfig.url, latencyConfig.timeout);
+      const nowIso = new Date().toISOString();
+      // Apply returned delay map directly without refetching the entire /proxies + /providers payload
+      if (delays && typeof delays === 'object') {
+        telemetryStore.patchProxiesMap((prev) => {
+          const next = { ...prev };
+          const groupMembers = prev[groupName]?.all || Object.keys(delays);
+          for (const member of groupMembers) {
+            const existing = next[member];
+            if (!existing) continue;
+            const d = typeof delays[member] === 'number' ? delays[member] : 0;
+            next[member] = {
+              ...existing,
+              history: [...(existing.history || []), { time: nowIso, delay: d }],
+            };
+          }
+          return next;
+        });
+      }
       pushToast(`已完成「${groupName}」分组测速`, 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '分组测速失败', 'error');
@@ -316,7 +360,7 @@ export const ProxiesPage: React.FC = () => {
   };
 
   const renderGroupCard = (group: ProxyItem) => {
-    const isExpanded = Boolean(expandedGroups[group.name]) || Boolean(search.trim());
+    const isExpanded = Boolean(expandedGroups[group.name]) || Boolean(deferredSearch.trim());
     const isTesting = Boolean(testingGroups[group.name]);
     const nodes = isExpanded ? getFilteredNodes(group) : [];
     const canSelect = group.type.toLowerCase() === 'selector';
@@ -421,6 +465,8 @@ export const ProxiesPage: React.FC = () => {
                     backgroundColor: isSelected
                       ? 'color-mix(in srgb, var(--md-primary-container) 55%, var(--md-surface-low))'
                       : 'var(--md-surface-low)',
+                    contentVisibility: 'auto',
+                    containIntrinsicSize: 'auto 78px',
                   }}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -589,16 +635,10 @@ export const ProxiesPage: React.FC = () => {
         </div>
       </div>
 
-      {/* FlClash Two-Column Collapsible Proxy Group Cards */}
+      {/* Single-DOM Responsive Proxy Group Cards (eliminates 2x DOM duplication) */}
       {visibleGroups.length > 0 ? (
-        <>
-          {/* Mobile / Tablet single column */}
-          <div className="flex flex-col gap-3.5 lg:hidden">
-            {visibleGroups.map((group) => renderGroupCard(group))}
-          </div>
-
-          {/* Desktop 2-column independent masonry */}
-          <div className="hidden lg:grid lg:grid-cols-2 gap-4 items-start">
+        isDesktop ? (
+          <div className="grid grid-cols-2 gap-4 items-start">
             <div className="flex flex-col gap-3.5">
               {leftColumn.map((group) => renderGroupCard(group))}
             </div>
@@ -606,7 +646,11 @@ export const ProxiesPage: React.FC = () => {
               {rightColumn.map((group) => renderGroupCard(group))}
             </div>
           </div>
-        </>
+        ) : (
+          <div className="flex flex-col gap-3.5">
+            {visibleGroups.map((group) => renderGroupCard(group))}
+          </div>
+        )
       ) : (
         <div className="fl-group-card p-8 text-center text-sm text-[var(--md-text-muted)]">
           当前没有匹配的策略组

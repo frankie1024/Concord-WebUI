@@ -31,7 +31,16 @@ import {
 import { MiniWaveChart } from '../components/MiniWaveChart';
 import { TrafficStatsCard } from '../components/TrafficStatsCard';
 import { useApp } from '../store/appStore';
-import type { ProxyItem } from '../types';
+import {
+  telemetryStore,
+  useClosedConnections,
+  useConnectionsSummary,
+  useLiveConnections,
+  useMemoryInUse,
+  usePageCache,
+  useTraffic,
+} from '../store/telemetryStore';
+import type { NavPage } from '../types';
 import { copyToClipboard } from '../utils/browser';
 import {
   extractGroupGlyph,
@@ -260,6 +269,209 @@ const PillSwitch: React.FC<{ checked: boolean; disabled?: boolean }> = ({ checke
   </div>
 );
 
+const UploadSpeedWidget: React.FC = React.memo(() => {
+  const { current, history, peakUp } = useTraffic();
+  const { uploadTotal } = useConnectionsSummary();
+  const upValues = useMemo(() => history.map((t) => t.up), [history]);
+  return (
+    <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2 overflow-hidden">
+      <div>
+        <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+          <span className="inline-flex items-center gap-1 font-medium">
+            <ArrowUp className="w-3.5 h-3.5 text-[var(--md-primary)]" />
+            上传
+          </span>
+          <span className="text-[11px] tabular-nums">峰值 {formatSpeed(peakUp)}</span>
+        </div>
+        <div className="text-2xl font-bold tabular-nums tracking-tight mt-2">
+          {formatSpeed(current.up)}
+        </div>
+        <div className="text-xs text-[var(--md-text-muted)] tabular-nums mt-0.5">
+          累计 {formatBytes(uploadTotal)}
+        </div>
+      </div>
+      <div className="-mx-1 -mb-1 pt-2">
+        <MiniWaveChart values={upValues} color="var(--md-primary)" height={58} />
+      </div>
+    </div>
+  );
+});
+
+const DownloadSpeedWidget: React.FC = React.memo(() => {
+  const { current, history, peakDown } = useTraffic();
+  const { downloadTotal } = useConnectionsSummary();
+  const downValues = useMemo(() => history.map((t) => t.down), [history]);
+  return (
+    <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2 overflow-hidden">
+      <div>
+        <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+          <span className="inline-flex items-center gap-1 font-medium">
+            <ArrowDown className="w-3.5 h-3.5 text-[var(--md-primary)]" />
+            下载
+          </span>
+          <span className="text-[11px] tabular-nums">峰值 {formatSpeed(peakDown)}</span>
+        </div>
+        <div className="text-2xl font-bold tabular-nums tracking-tight mt-2">
+          {formatSpeed(current.down)}
+        </div>
+        <div className="text-xs text-[var(--md-text-muted)] tabular-nums mt-0.5">
+          累计 {formatBytes(downloadTotal)}
+        </div>
+      </div>
+      <div className="-mx-1 -mb-1 pt-2">
+        <MiniWaveChart values={downValues} color="var(--md-primary)" height={58} />
+      </div>
+    </div>
+  );
+});
+
+const MemoryInfoWidget: React.FC<{ serverMemoryBytes: number }> = React.memo(({ serverMemoryBytes }) => {
+  const memoryInUse = useMemoryInUse();
+  const totalMem = memoryInUse + serverMemoryBytes;
+  const coreRatio = totalMem > 0 ? Math.min(100, Math.round((memoryInUse / totalMem) * 100)) : 50;
+  const srvRatio = 100 - coreRatio;
+  return (
+    <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-3">
+      <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <Cpu className="w-3.5 h-3.5" />
+          内存信息
+        </span>
+        <span className="text-[10px]">进程内存</span>
+      </div>
+
+      <div className="text-2xl font-bold tabular-nums tracking-tight">
+        {formatBytes(totalMem || memoryInUse, 1)}
+      </div>
+
+      <div className="space-y-2">
+        <div className="h-2 rounded-full bg-[var(--md-surface-high)] overflow-hidden flex">
+          <div
+            className="h-full transition-all"
+            style={{ width: `${coreRatio}%`, backgroundColor: 'var(--md-primary)' }}
+          />
+          {serverMemoryBytes > 0 && (
+            <div
+              className="h-full transition-all opacity-40"
+              style={{ width: `${srvRatio}%`, backgroundColor: 'var(--md-primary)' }}
+            />
+          )}
+        </div>
+        <div className="space-y-1 text-[11px] tabular-nums">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-[var(--md-text-muted)]">
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--md-primary)' }} />
+              Concord 内核
+            </span>
+            <span className="font-semibold">{formatBytes(memoryInUse, 1)}</span>
+          </div>
+          {serverMemoryBytes > 0 && (
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-[var(--md-text-muted)]">
+                <span className="w-2 h-2 rounded-full opacity-40" style={{ backgroundColor: 'var(--md-primary)' }} />
+                WebUI 服务
+              </span>
+              <span className="font-semibold">{formatBytes(serverMemoryBytes, 1)}</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const LiveConnectionsWidget: React.FC<{
+  closedEnabled: boolean;
+  onOpenAll: (page: NavPage) => void;
+}> = React.memo(({ closedEnabled, onOpenAll }) => {
+  const liveConnections = useLiveConnections();
+  const closedConnections = useClosedConnections();
+  const [connMiniTab, setConnMiniTab] = useState<'live' | 'closed'>('live');
+  const activeMiniTab = closedEnabled ? connMiniTab : 'live';
+  const list =
+    activeMiniTab === 'live' ? liveConnections.slice(0, 6) : closedConnections.slice(0, 6);
+
+  return (
+    <div className="fl-group-card h-full p-4 flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setConnMiniTab('live')}
+            className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
+            style={
+              activeMiniTab === 'live'
+                ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
+            }
+          >
+            {liveConnections.length} 实时连接
+          </button>
+          {closedEnabled && (
+            <button
+              onClick={() => setConnMiniTab('closed')}
+              className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
+              style={
+                activeMiniTab === 'closed'
+                  ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                  : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
+              }
+            >
+              {closedConnections.length} 最近请求
+            </button>
+          )}
+        </div>
+        <button
+          onClick={() => onOpenAll('connections')}
+          className="text-xs text-[var(--md-text-muted)] hover:text-[var(--md-primary)] inline-flex items-center gap-0.5 cursor-pointer"
+        >
+          全部
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {list.length === 0 ? (
+        <div className="flex-1 rounded-2xl bg-[var(--md-surface-low)] p-6 text-center text-xs text-[var(--md-text-muted)]">
+          暂无连接记录
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-[11px] text-[var(--md-text-muted)] text-left border-b border-[var(--md-outline-variant)]">
+                <th className="pb-2 font-medium">目标</th>
+                <th className="pb-2 font-medium">出口</th>
+                <th className="pb-2 font-medium text-right">下载</th>
+                <th className="pb-2 font-medium text-right">上传</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--md-outline-variant)]/50">
+              {list.map((c) => {
+                const rowKey = `${c.id}-${'closedAt' in c ? c.closedAt : 'live'}`;
+                return (
+                  <tr key={rowKey} className="hover:bg-[var(--md-surface-low)]/70">
+                    <td className="py-2 pr-2 font-mono truncate max-w-[200px]" title={c._dest}>
+                      {c._dest}
+                    </td>
+                    <td className="py-2 pr-2 truncate max-w-[130px] text-[var(--md-text-muted)]">
+                      {c._exitProxy}
+                    </td>
+                    <td className="py-2 text-right tabular-nums whitespace-nowrap">
+                      {formatBytes(c.download)}
+                    </td>
+                    <td className="py-2 pl-2 text-right tabular-nums whitespace-nowrap text-[var(--md-text-muted)]">
+                      {formatBytes(c.upload)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+});
+
 export const DashboardPage: React.FC = () => {
   const {
     api,
@@ -269,20 +481,16 @@ export const DashboardPage: React.FC = () => {
     concordConnected,
     connSettings,
     features,
-    trafficHistory,
-    currentTraffic,
-    memoryInUse,
-    connectionsSummary,
-    liveConnections,
-    closedConnections,
-    netCheck,
-    netCheckLoading: netLoading,
-    runNetCheck,
     refreshCoreState,
     updateConcordConfig,
     pushToast,
     setPage,
   } = useApp();
+
+  const pageCache = usePageCache();
+  const proxiesMap = pageCache.proxiesMap;
+  const netCheck = pageCache.netCheck;
+  const liveRuleCount = pageCache.rules.length > 0 ? pageCache.rules.length : null;
 
   const [cards, setCards] = useState<DashboardWidgetId[]>(loadSavedLayout);
   const [editMode, setEditMode] = useState(false);
@@ -290,9 +498,7 @@ export const DashboardPage: React.FC = () => {
   const [draggedId, setDraggedId] = useState<DashboardWidgetId | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [proxiesMap, setProxiesMap] = useState<Record<string, ProxyItem>>({});
-  const [liveRuleCount, setLiveRuleCount] = useState<number | null>(null);
-  const [connMiniTab, setConnMiniTab] = useState<'live' | 'closed'>('live');
+  const [netLoading, setNetLoading] = useState(false);
   const [refreshingProfile, setRefreshingProfile] = useState(false);
 
   const persistLayout = useCallback((next: DashboardWidgetId[]) => {
@@ -344,44 +550,65 @@ export const DashboardPage: React.FC = () => {
     pushToast('已恢复默认仪表盘布局', 'info');
   };
 
-  // Load proxies & rules snapshot for Profile stats & Proxy Groups preview card
+  // Load proxies snapshot with cross-page SWR cache (eliminates 15s /rules MB-scale polling!)
   useEffect(() => {
     if (!concordConnected) {
-      setProxiesMap({});
-      setLiveRuleCount(null);
       return;
     }
     let cancelled = false;
-    const load = async () => {
-      const [proxiesRes, rulesRes] = await Promise.allSettled([
-        api.getProxies(),
-        api.getRules(),
-      ]);
-      if (cancelled) return;
-      if (proxiesRes.status === 'fulfilled') {
-        setProxiesMap(proxiesRes.value.proxies || {});
-      }
-      if (rulesRes.status === 'fulfilled') {
-        setLiveRuleCount((rulesRes.value.rules || []).length);
+    const loadProxiesOnly = async () => {
+      if (document.hidden) return;
+      try {
+        const res = await api.getProxies();
+        if (!cancelled) telemetryStore.setProxiesCache(res.proxies || {});
+      } catch {
+        // ignore
       }
     };
-    void load();
-    const timer = setInterval(() => void load(), 15000);
+    const cache = telemetryStore.getPageCache();
+    if (Date.now() - cache.proxiesFetchedAt > 30_000) {
+      void loadProxiesOnly();
+    }
+    // Fetch rules count ONCE only in remote mode (managed mode already provides activeProfileRuleCount)
+    if (connSettings.mode === 'remote' && cache.rulesFetchedAt === 0) {
+      void api
+        .getRules()
+        .then((r) => {
+          if (!cancelled) telemetryStore.setRulesCache(r.rules || []);
+        })
+        .catch(() => {});
+    }
+    const timer = setInterval(() => void loadProxiesOnly(), 30_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [api, concordConnected]);
+  }, [api, concordConnected, connSettings.mode]);
 
   const handleNetProbe = useCallback(async () => {
-    await runNetCheck();
-  }, [runNetCheck]);
+    if (connSettings.mode === 'remote') {
+      pushToast('网络探测仅在内置托管模式下可用', 'info');
+      return;
+    }
+    setNetLoading(true);
+    try {
+      const res = await api.runNetCheck();
+      telemetryStore.setNetCheckCache(res);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '网络检测失败', 'error');
+    } finally {
+      setNetLoading(false);
+    }
+  }, [api, connSettings.mode, pushToast]);
 
-  // Auto-run a lightweight netcheck once per session when ipCheck feature is enabled (cached in AppStore)
+  // Auto-run netcheck once with 120s cross-page cache (zero re-probe storm on tab switches)
   useEffect(() => {
-    if (!features.ipCheck || connSettings.mode !== 'managed' || netCheck) return;
-    void runNetCheck({ silent: true });
-  }, [features.ipCheck, connSettings.mode, netCheck, runNetCheck]);
+    if (!features.ipCheck || connSettings.mode !== 'managed') return;
+    const cache = telemetryStore.getPageCache();
+    if (cache.netCheck && Date.now() - cache.netCheckFetchedAt < 120_000) return;
+    void handleNetProbe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [features.ipCheck, connSettings.mode]);
 
   const proxyGroupsList = useMemo(() => {
     const all = Object.values(proxiesMap);
@@ -408,9 +635,6 @@ export const DashboardPage: React.FC = () => {
       (p) => !isProxyGroupType(p.type) && !['DIRECT', 'REJECT', 'PASS', 'REJECT-DROP'].includes(p.name.toUpperCase())
     ).length;
   }, [proxiesMap]);
-
-  const peakUp = useMemo(() => Math.max(0, ...trafficHistory.map((t) => t.up)), [trafficHistory]);
-  const peakDown = useMemo(() => Math.max(0, ...trafficHistory.map((t) => t.down)), [trafficHistory]);
 
   const runCoreAction = async (action: 'start' | 'stop' | 'restart') => {
     setBusyAction(action);
@@ -666,60 +890,10 @@ export const DashboardPage: React.FC = () => {
       }
 
       case 'uploadSpeed':
-        return (
-          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2 overflow-hidden">
-            <div>
-              <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
-                <span className="inline-flex items-center gap-1 font-medium">
-                  <ArrowUp className="w-3.5 h-3.5 text-[var(--md-primary)]" />
-                  上传
-                </span>
-                <span className="text-[11px] tabular-nums">峰值 {formatSpeed(peakUp)}</span>
-              </div>
-              <div className="text-2xl font-bold tabular-nums tracking-tight mt-2">
-                {formatSpeed(currentTraffic.up)}
-              </div>
-              <div className="text-xs text-[var(--md-text-muted)] tabular-nums mt-0.5">
-                累计 {formatBytes(connectionsSummary.uploadTotal)}
-              </div>
-            </div>
-            <div className="-mx-1 -mb-1 pt-2">
-              <MiniWaveChart
-                values={trafficHistory.map((t) => t.up)}
-                color="var(--md-primary)"
-                height={58}
-              />
-            </div>
-          </div>
-        );
+        return <UploadSpeedWidget />;
 
       case 'downloadSpeed':
-        return (
-          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2 overflow-hidden">
-            <div>
-              <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
-                <span className="inline-flex items-center gap-1 font-medium">
-                  <ArrowDown className="w-3.5 h-3.5 text-[var(--md-primary)]" />
-                  下载
-                </span>
-                <span className="text-[11px] tabular-nums">峰值 {formatSpeed(peakDown)}</span>
-              </div>
-              <div className="text-2xl font-bold tabular-nums tracking-tight mt-2">
-                {formatSpeed(currentTraffic.down)}
-              </div>
-              <div className="text-xs text-[var(--md-text-muted)] tabular-nums mt-0.5">
-                累计 {formatBytes(connectionsSummary.downloadTotal)}
-              </div>
-            </div>
-            <div className="-mx-1 -mb-1 pt-2">
-              <MiniWaveChart
-                values={trafficHistory.map((t) => t.down)}
-                color="var(--md-primary)"
-                height={58}
-              />
-            </div>
-          </div>
-        );
+        return <DownloadSpeedWidget />;
 
       case 'outboundMode':
         return (
@@ -1051,155 +1225,11 @@ export const DashboardPage: React.FC = () => {
         );
       }
 
-      case 'memoryInfo': {
-        const srvMem = coreStatus?.serverMemoryBytes || 0;
-        const totalMem = memoryInUse + srvMem;
-        const coreRatio = totalMem > 0 ? Math.min(100, Math.round((memoryInUse / totalMem) * 100)) : 50;
-        const srvRatio = 100 - coreRatio;
-        return (
-          <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <Cpu className="w-3.5 h-3.5" />
-                内存信息
-              </span>
-              <span className="text-[10px]">进程内存</span>
-            </div>
+      case 'memoryInfo':
+        return <MemoryInfoWidget serverMemoryBytes={coreStatus?.serverMemoryBytes || 0} />;
 
-            <div className="text-2xl font-bold tabular-nums tracking-tight">
-              {formatBytes(totalMem || memoryInUse, 1)}
-            </div>
-
-            <div className="space-y-2">
-              <div className="h-2 rounded-full bg-[var(--md-surface-high)] overflow-hidden flex">
-                <div
-                  className="h-full transition-all"
-                  style={{ width: `${coreRatio}%`, backgroundColor: 'var(--md-primary)' }}
-                />
-                {srvMem > 0 && (
-                  <div
-                    className="h-full transition-all opacity-40"
-                    style={{ width: `${srvRatio}%`, backgroundColor: 'var(--md-primary)' }}
-                  />
-                )}
-              </div>
-              <div className="space-y-1 text-[11px] tabular-nums">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[var(--md-text-muted)]">
-                    <span
-                      className="w-2 h-2 rounded-full"
-                      style={{ backgroundColor: 'var(--md-primary)' }}
-                    />
-                    Concord 内核
-                  </span>
-                  <span className="font-semibold">{formatBytes(memoryInUse, 1)}</span>
-                </div>
-                {srvMem > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 text-[var(--md-text-muted)]">
-                      <span
-                        className="w-2 h-2 rounded-full opacity-40"
-                        style={{ backgroundColor: 'var(--md-primary)' }}
-                      />
-                      WebUI 服务
-                    </span>
-                    <span className="font-semibold">{formatBytes(srvMem, 1)}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        );
-      }
-
-      case 'liveConnections': {
-        const activeMiniTab = features.closedConnections ? connMiniTab : 'live';
-        const list =
-          activeMiniTab === 'live' ? liveConnections.slice(0, 6) : closedConnections.slice(0, 6);
-        return (
-          <div className="fl-group-card h-full p-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => setConnMiniTab('live')}
-                  className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
-                  style={
-                    activeMiniTab === 'live'
-                      ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
-                      : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
-                  }
-                >
-                  {liveConnections.length} 实时连接
-                </button>
-                {features.closedConnections && (
-                  <button
-                    onClick={() => setConnMiniTab('closed')}
-                    className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
-                    style={
-                      activeMiniTab === 'closed'
-                        ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
-                        : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
-                    }
-                  >
-                    {closedConnections.length} 最近请求
-                  </button>
-                )}
-              </div>
-              <button
-                onClick={() => setPage('connections')}
-                className="text-xs text-[var(--md-text-muted)] hover:text-[var(--md-primary)] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                全部
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {list.length === 0 ? (
-              <div className="flex-1 rounded-2xl bg-[var(--md-surface-low)] p-6 text-center text-xs text-[var(--md-text-muted)]">
-                暂无连接记录
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-[11px] text-[var(--md-text-muted)] text-left border-b border-[var(--md-outline-variant)]">
-                      <th className="pb-2 font-medium">目标</th>
-                      <th className="pb-2 font-medium">出口</th>
-                      <th className="pb-2 font-medium text-right">下载</th>
-                      <th className="pb-2 font-medium text-right">上传</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--md-outline-variant)]/50">
-                    {list.map((c) => {
-                      const target = c.metadata.host
-                        ? `${c.metadata.host}:${c.metadata.destinationPort}`
-                        : `${c.metadata.destinationIP}:${c.metadata.destinationPort}`;
-                      const exit = c.chains?.[0] || 'DIRECT';
-                      const rowKey = `${c.id}-${'closedAt' in c ? c.closedAt : 'live'}`;
-                      return (
-                        <tr key={rowKey} className="hover:bg-[var(--md-surface-low)]/70">
-                          <td className="py-2 pr-2 font-mono truncate max-w-[200px]" title={target}>
-                            {target}
-                          </td>
-                          <td className="py-2 pr-2 truncate max-w-[130px] text-[var(--md-text-muted)]">
-                            {exit}
-                          </td>
-                          <td className="py-2 text-right tabular-nums whitespace-nowrap">
-                            {formatBytes(c.download)}
-                          </td>
-                          <td className="py-2 pl-2 text-right tabular-nums whitespace-nowrap text-[var(--md-text-muted)]">
-                            {formatBytes(c.upload)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        );
-      }
+      case 'liveConnections':
+        return <LiveConnectionsWidget closedEnabled={features.closedConnections} onOpenAll={setPage} />;
 
       case 'proxyGroups':
         return (

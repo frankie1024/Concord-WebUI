@@ -1,0 +1,321 @@
+package server_test
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/frankie1024/concord-webui/backend/internal/concord"
+	"github.com/frankie1024/concord-webui/backend/internal/config"
+	"github.com/frankie1024/concord-webui/backend/internal/override"
+	"github.com/frankie1024/concord-webui/backend/internal/profiles"
+	"github.com/frankie1024/concord-webui/backend/internal/server"
+	"github.com/frankie1024/concord-webui/backend/internal/settings"
+	"github.com/frankie1024/concord-webui/backend/internal/updater"
+	"github.com/gorilla/websocket"
+	"gopkg.in/yaml.v3"
+)
+
+func generateHeavyClashYaml(numProxies, numRules int) string {
+	var b strings.Builder
+	b.WriteString("mixed-port: 7890\nallow-lan: true\nmode: rule\nexternal-controller: 127.0.0.1:9090\n")
+	b.WriteString("proxies:\n")
+	for i := 0; i < numProxies; i++ {
+		fmt.Fprintf(&b, "  - name: \"HK-%03d\"\n    type: vless\n    server: n%d.example.net\n    port: 443\n", i+1, i)
+	}
+	b.WriteString("proxy-groups:\n")
+	for g := 0; g < 12; g++ {
+		fmt.Fprintf(&b, "  - name: \"Group-%d\"\n    type: select\n    proxies:\n      - DIRECT\n", g+1)
+	}
+	b.WriteString("rules:\n")
+	for i := 0; i < numRules; i++ {
+		fmt.Fprintf(&b, "  - DOMAIN-SUFFIX,svc-%d.example.com,Group-1\n", i)
+	}
+	b.WriteString("  - MATCH,DIRECT\n")
+	return b.String()
+}
+
+func TestFastYamlScannerAndControllerPatch(t *testing.T) {
+	heavy := generateHeavyClashYaml(500, 30000)
+
+	t0 := time.Now()
+	stats := profiles.InspectYamlStatsFast(heavy)
+	scanDur := time.Since(t0)
+	if stats.ProxyCount != 500 {
+		t.Fatalf("expected 500 proxies, got %d", stats.ProxyCount)
+	}
+	if stats.RuleCount != 30001 {
+		t.Fatalf("expected 30001 rules, got %d", stats.RuleCount)
+	}
+	if len(stats.ProxyGroups) != 12 {
+		t.Fatalf("expected 12 groups, got %d", len(stats.ProxyGroups))
+	}
+
+	t1 := time.Now()
+	patched := override.PatchControllerFast(heavy, "0.0.0.0:9091", "topsecret")
+	patchDur := time.Since(t1)
+	if !strings.Contains(patched, `external-controller: "0.0.0.0:9091"`) {
+		t.Fatalf("controller not patched")
+	}
+	if !strings.Contains(patched, `secret: "topsecret"`) {
+		t.Fatalf("secret not injected")
+	}
+
+	t2 := time.Now()
+	mp := concord.ExtractMixedPortFast(heavy)
+	mpDur := time.Since(t2)
+	if mp != 7890 {
+		t.Fatalf("expected mixed-port 7890, got %d", mp)
+	}
+
+	t.Logf("30k-rule YAML (%d KB): InspectYamlStatsFast=%v | PatchControllerFast=%v | ExtractMixedPortFast=%v",
+		len(heavy)/1024, scanDur, patchDur, mpDur)
+}
+
+func TestComposeRecipeAndCompatScript(t *testing.T) {
+	tmp := t.TempDir()
+	scriptDest := filepath.Join(tmp, "override.js")
+	ov := &override.ProfileOverride{
+		Enable:   true,
+		RuleMode: override.RuleModePrepend,
+		Rules: []override.RuleOverrideItem{
+			{ID: "r1", Rule: "DOMAIN-SUFFIX,openai.com,PROXY", Enabled: true},
+			{ID: "r2", Rule: "DOMAIN,disabled.com,DIRECT", Enabled: false},
+		},
+		YamlOverride:  "dns:\n  ipv6: true\nprepend-rules:\n  - DOMAIN,first.com,DIRECT\n",
+		ScriptEnabled: true,
+		Script:        "function main(config, profileName) { config.mode = 'global'; return config; }",
+	}
+
+	recipeBytes, err := override.BuildComposeRecipe("/data/profiles/p1.yaml", ov, "MyAirport", scriptDest, "0.0.0.0:9090", "sec123")
+	if err != nil {
+		t.Fatalf("BuildComposeRecipe failed: %v", err)
+	}
+
+	var parsed map[string]any
+	if err := yaml.Unmarshal(recipeBytes, &parsed); err != nil {
+		t.Fatalf("invalid compose yaml: %v", err)
+	}
+	compose, ok := parsed["compose"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing compose root")
+	}
+	if compose["script"] != scriptDest {
+		t.Fatalf("expected script path %s, got %v", scriptDest, compose["script"])
+	}
+	scriptRaw, err := os.ReadFile(scriptDest)
+	if err != nil || !strings.Contains(string(scriptRaw), `"MyAirport"`) {
+		t.Fatalf("compat script missing profileName adapter")
+	}
+}
+
+func TestEndToEndServerProxyCompressionAndMuxDeltaWS(t *testing.T) {
+	// Mock Concord REST + WS upstream
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	rules20k := make([]map[string]string, 20000)
+	for i := range rules20k {
+		rules20k[i] = map[string]string{
+			"type":    "DOMAIN-SUFFIX",
+			"payload": fmt.Sprintf("svc-%d.example-domain.com", i),
+			"proxy":   "PROXY",
+		}
+	}
+	rulesJSON, _ := json.Marshal(map[string]any{"rules": rules20k})
+
+	mockConcord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":"0.1.1-test"}`))
+		case "/configs":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"mode":"rule","mixed-port":7890}`))
+		case "/rules":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(rulesJSON)
+		case "/connections":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// Frame 1: 200 connections
+			conns := make([]map[string]any, 200)
+			for i := range conns {
+				conns[i] = map[string]any{
+					"id":       fmt.Sprintf("c-%d", i),
+					"download": i * 100,
+					"upload":   i * 10,
+					"start":    time.Now().UTC().Format(time.RFC3339),
+					"chains":   []string{"HK-001", "PROXY"},
+					"rule":     "MATCH",
+					"metadata": map[string]string{"host": "example.com", "destinationPort": "443", "network": "tcp", "type": "HTTP", "sourceIP": "127.0.0.1", "destinationIP": "1.1.1.1", "sourcePort": "50000"},
+				}
+			}
+			snap1, _ := json.Marshal(map[string]any{"downloadTotal": 100000, "uploadTotal": 10000, "connections": conns})
+			_ = conn.WriteMessage(websocket.TextMessage, snap1)
+			time.Sleep(80 * time.Millisecond)
+			// Frame 2: only 1 connection changed download bytes!
+			conns[0]["download"] = 999999
+			snap2, _ := json.Marshal(map[string]any{"downloadTotal": 1099999, "uploadTotal": 10000, "connections": conns})
+			_ = conn.WriteMessage(websocket.TextMessage, snap2)
+			time.Sleep(2 * time.Second)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer mockConcord.Close()
+
+	upHostPort := strings.TrimPrefix(mockConcord.URL, "http://")
+	tmpDir := t.TempDir()
+	webDir := filepath.Join(tmpDir, "web")
+	assetsDir := filepath.Join(webDir, "assets")
+	_ = os.MkdirAll(assetsDir, 0o755)
+	_ = os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>ok</html>"), 0o644)
+	_ = os.WriteFile(filepath.Join(assetsDir, "app.js"), []byte("console.log('raw');"), 0o644)
+	_ = os.WriteFile(filepath.Join(assetsDir, "app.js.br"), []byte("BROTLI_BYTES"), 0o644)
+
+	cfg := config.AppConfig{
+		WebHost:           "127.0.0.1",
+		WebPort:           0,
+		DataDir:           tmpDir,
+		ConcordHome:       filepath.Join(tmpDir, "concord"),
+		ConcordBin:        "/nonexistent/concord",
+		ConcordController: upHostPort,
+		AutoStart:         false,
+		WebAuthToken:      "secret-token",
+		WebDistDir:        webDir,
+	}
+
+	cm := concord.NewManager(cfg)
+	cm.Init()
+	ps := profiles.NewStore(cfg, cm)
+	up := updater.New(cfg, cm)
+	ss := settings.NewStore(cfg, ps, up, cm)
+	defer ss.Stop()
+	srv := server.New(cfg, cm, ps, up, ss)
+	defer srv.Stop()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Auth check: unauthenticated /api/system/status -> 401
+	res, err := http.Get(ts.URL + "/api/system/status")
+	if err != nil || res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %v %v", res, err)
+	}
+	res.Body.Close()
+
+	// 2. Authenticated /api/system/status -> 200 & fast
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/system/status", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	t0 := time.Now()
+	res, err = http.DefaultClient.Do(req)
+	statusDur := time.Since(t0)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 status, got %v %v", res, err)
+	}
+	res.Body.Close()
+	t.Logf("GET /api/system/status latency: %v", statusDur)
+
+	// 3. Selective gzip on /api/concord/rules (20k rules)
+	reqR, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/concord/rules", nil)
+	reqR.Header.Set("Authorization", "Bearer secret-token")
+	reqR.Header.Set("Accept-Encoding", "gzip")
+	tr := &http.Transport{DisableCompression: true}
+	rawClient := &http.Client{Transport: tr}
+	resR, err := rawClient.Do(reqR)
+	if err != nil || resR.StatusCode != http.StatusOK {
+		t.Fatalf("rules proxy failed: %v", err)
+	}
+	if resR.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip Content-Encoding on /rules, got %q", resR.Header.Get("Content-Encoding"))
+	}
+	gzBytes, _ := io.ReadAll(resR.Body)
+	resR.Body.Close()
+	gr, _ := gzip.NewReader(bytes.NewReader(gzBytes))
+	plainBytes, _ := io.ReadAll(gr)
+	gr.Close()
+	if len(plainBytes) != len(rulesJSON) {
+		t.Fatalf("decompressed mismatch: %d vs %d", len(plainBytes), len(rulesJSON))
+	}
+	t.Logf("GET /api/concord/rules (20k): raw=%d KB -> gzip=%d KB (%.1fx compression)",
+		len(plainBytes)/1024, len(gzBytes)/1024, float64(len(plainBytes))/float64(len(gzBytes)))
+
+	// 4. Static pre-compressed Brotli + immutable Cache-Control
+	reqS, _ := http.NewRequest(http.MethodGet, ts.URL+"/assets/app.js", nil)
+	reqS.Header.Set("Accept-Encoding", "br, gzip")
+	resS, err := rawClient.Do(reqS)
+	if err != nil || resS.Header.Get("Content-Encoding") != "br" {
+		t.Fatalf("expected precompressed br static asset, got %q", resS.Header.Get("Content-Encoding"))
+	}
+	if !strings.Contains(resS.Header.Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control, got %q", resS.Header.Get("Cache-Control"))
+	}
+	resS.Body.Close()
+
+	// 5. Multiplexed /api/stream WS Hub: verify full snapshot followed by tiny Delta frame!
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/stream?web_token=secret-token"
+	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("mux ws dial failed: %v", err)
+	}
+	defer wsConn.Close()
+	_ = wsConn.WriteJSON(map[string]any{"type": "subscribe", "connections": true, "status": true})
+
+	var fullLen, deltaLen int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (fullLen == 0 || deltaLen == 0) {
+		_ = wsConn.SetReadDeadline(deadline)
+		_, msg, err := wsConn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ws read error: %v", err)
+		}
+		var env struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(msg, &env)
+		if env.Type == "connections_full" {
+			fullLen = len(msg)
+		} else if env.Type == "connections_delta" {
+			deltaLen = len(msg)
+		}
+	}
+	if fullLen == 0 || deltaLen == 0 {
+		t.Fatalf("expected both connections_full (%d) and connections_delta (%d)", fullLen, deltaLen)
+	}
+	t.Logf("Mux /api/stream (200 conns): full=%d B -> delta=%d B (%.1fx reduction!)",
+		fullLen, deltaLen, float64(fullLen)/float64(deltaLen))
+
+	// 6. Verify rename-only profile update on 30k-rule profile with active override skips YAML rebuild!
+	heavy := generateHeavyClashYaml(500, 30000)
+	created, err := ps.CreateFromContent("Heavy30k", heavy)
+	if err != nil {
+		t.Fatalf("CreateFromContent failed: %v", err)
+	}
+	ov := &override.ProfileOverride{
+		Enable:   true,
+		RuleMode: override.RuleModePrepend,
+		Rules:    []override.RuleOverrideItem{{ID: "r1", Rule: "DOMAIN,a.com,DIRECT", Enabled: true}},
+	}
+	if _, err := ps.Update(created.ID, profiles.UpdatePatch{Override: ov, HasOverrideField: true}); err != nil {
+		t.Fatalf("Update override failed: %v", err)
+	}
+	newName := "Heavy30k-Renamed"
+	tRename0 := time.Now()
+	renamed, err := ps.Update(created.ID, profiles.UpdatePatch{Name: &newName})
+	renameDur := time.Since(tRename0)
+	if err != nil || renamed.Name != newName {
+		t.Fatalf("rename failed: %v", err)
+	}
+	t.Logf("Rename-only update on 30k-rule profile with active override: %v", renameDur)
+}

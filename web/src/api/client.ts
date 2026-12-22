@@ -48,6 +48,15 @@ export class ApiClient {
     return h;
   }
 
+  buildMultiplexWsUrl(): string {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = new URL(`${proto}//${window.location.host}/api/stream`);
+    if (this.settings.webAuthToken) {
+      url.searchParams.set('web_token', this.settings.webAuthToken);
+    }
+    return url.toString();
+  }
+
   buildConcordWsUrl(pathWithQuery: string): string {
     const normalized = pathWithQuery.startsWith('/') ? pathWithQuery : `/${pathWithQuery}`;
     if (this.settings.mode === 'remote') {
@@ -90,8 +99,9 @@ export class ApiClient {
   }
 
   // --- Managed Backend Server APIs ---
-  getSystemStatus(): Promise<CoreStatus> {
-    return this.requestJson<CoreStatus>('/api/system/status', {
+  getSystemStatus(includeOutput = false): Promise<CoreStatus> {
+    const qs = includeOutput ? '?includeOutput=1' : '';
+    return this.requestJson<CoreStatus>(`/api/system/status${qs}`, {
       headers: this.serverHeaders(),
     });
   }

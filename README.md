@@ -2,25 +2,26 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-An all-in-one Docker image and Material You WebUI built for [Concord](https://github.com/concord-net/concord) (FlClash's Rust proxy core), inspired by the modern FlClash interface.
+An ultra-lightweight Alpine Docker image (~50 MB) and Material You WebUI built for [Concord](https://github.com/concord-net/concord) (FlClash's Rust proxy core), powered by a zero-dependency Go control plane (~8–12 MB RSS) and also released as a ~152 KB pure static `external-ui` bundle.
 
 ## Features
 
-- **Concord Rust Core**: Ships with official prebuilt Linux binaries from `concord-net/concord` (`linux/amd64` and `linux/arm64`), offering low memory/CPU usage, a Rust TUN stack, and native IPv6 support.
-- **FlClash-Inspired Material You WebUI**:
-  - 6 Material You seed colors with Light, Dark, and System theme modes, plus a responsive layout (desktop navigation sidebar + mobile bottom bar).
-  - **Dashboard**: Modular widget grid supporting add/remove, drag-or-button reordering, and layout reset; includes core status & power toggle, real-time upload/download speed waves, core & server memory usage, LAN proxy address quick copy, active/recent connections overview, proxy group preview, and toggleable multi-dimensional traffic analytics (by node/domain/rule) and exit IP & site latency probes.
-  - **Proxies**: Two-column independent masonry collapsible proxy group cards with search, sort by latency or name, hide timed-out nodes, custom latency test URL & timeout, single-node/group delay tests, and Proxy Provider updates.
-  - **Profiles**: Clash subscription URL import, local YAML upload, built-in YAML editor, and native `concord -t` validation; supports **Rule / YAML / JavaScript** profile overrides (preserved across remote subscription syncs), per-profile and global scheduled auto-updates (with `Subscription-Userinfo` quota & expiry parsing), runtime YAML inspection, link copy, QR code sharing, and file export.
-  - **Connections / Rules / DNS Diagnostics / Logs**: Real-time WebSocket connection stream (with closed connection history, grouping by host or node, detail drawer, and disconnect actions), rule search & Rule Provider updates, built-in `/dns/query` diagnostics, level-filtered live logs, and core stdout console viewer.
-  - **Docker Capability Detection & Feature Toggles**: Automatically detects container `/dev/net/tun` and `NET_ADMIN` capabilities and provides ready-to-copy Docker/YAML configuration snippets in **Settings**; 8 enhancement modules (traffic stats, exit IP check, DNS query, closed connections, connection grouping, subscription auto-update, node detail badges, core console) can each be toggled independently.
-- **Dual Connection Modes**: Runs in Managed Mode out of the box to control the bundled Concord core inside the container, or switches to Remote External Controller Mode in **Settings** to connect to any external Concord or mihomo instance.
+- **Ultra-Lightweight Architecture (Alpine + Go Control Plane + Concord `musl` Core)**:
+  - Ships official `linux-musl` Concord binaries (`linux/amd64` and `linux/arm64`) with a static Go control plane and native sub-millisecond `healthcheck`, shrinking total image size to ~50 MB and control-plane RSS to ~8–12 MB.
+  - **Adaptive Hardware Tuning**: Automatically detects container cgroup memory & CPU limits — on tight low-spec hosts (≤ 512 MiB RAM), automatically enables Concord's `--memory-watchdog` / `--memory-limit` and low-RSS jemalloc to prevent OOM; on capable multi-core hosts (> 2 CPUs & > 1 GiB/unlimited), runs completely unconstrained with full jemalloc thread-cache throughput.
+  - **Native Upstream `compose` & Zero-Downtime `SIGHUP` Reload**: Delegates Rule / YAML / JS (`main(config, profileName)`) profile overrides to Concord's native Rust `compose` + built-in QuickJS engine and hot-reloads via `SIGHUP` (with `PUT /configs` & restart fallback) without dropping active proxy traffic.
+- **High-Performance FlClash Material You WebUI**:
+  - 6 Material You seed colors, Light/Dark/System theme modes, and responsive desktop sidebar + mobile bottom navigation.
+  - Fine-grained reactive telemetry store, single multiplexed `/api/stream` WebSocket with server-side Delta connection encoding, virtual scrolling for 50,000+ rules and thousands of connections, on-demand `/logs` streaming, route/modal code splitting, and pre-compressed Brotli/Gzip static assets.
+  - **Dashboard / Proxies / Profiles / Connections / Rules / DNS Diagnostics / Logs / Settings**: Customizable modular dashboard, 2-column collapsible proxy cards, subscription import/auto-update/overrides/QR share, live & closed connection history, DNS diagnostics, Docker TUN capability detection, and online Concord core updater with SHA-256 verification and automatic rollback.
+- **Zero-Backend Static `external-ui` Mode**:
+  - Each release also publishes `concord-webui-static.tar.gz` (~152 KB), which can be extracted directly into Concord's `external-ui` directory for **0 extra processes and 0 MB extra RAM** on ultra-low-spec routers/embedded devices.
 
 ## Quick Start (Docker Compose)
 
 Multi-arch images (`linux/amd64`, `linux/arm64`) are published simultaneously to **Docker Hub** and **GitHub Container Registry (GHCR)**:
 
-- Docker Hub: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.3` are also available)
+- Docker Hub: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.4` are also available)
 - GHCR: `ghcr.io/frankie1024/concord-webui:latest`
 
 ```yaml
@@ -38,6 +39,7 @@ services:
       - CONCORD_CONTROLLER=0.0.0.0:9090
       # - CONCORD_SECRET=your-controller-secret
       # - WEB_AUTH_TOKEN=your-web-access-token
+      # - CONCORD_MEMORY_LIMIT=256MiB  # Optional manual override (auto-enabled only on <=512MiB containers)
     volumes:
       - ./data:/data
       - ./config:/data/concord
@@ -69,24 +71,22 @@ docker run -d --name concord-webui --restart unless-stopped \
 
 Open `http://<host-ip>:5080` in your browser, go to **Profiles**, import your Clash subscription URL, and activate it.
 
+### Pure Static `external-ui` Deployment (Zero Backend)
+
+If you already run standalone `concord` and want zero extra server overhead:
+
+1. Download `concord-webui-static.tar.gz` (~152 KB) from the GitHub Release and extract it into `<concord-home>/ui`.
+2. Add `external-ui: ui` to your Concord `config.yaml`.
+3. Open `http://<host-ip>:9090/ui/` (or append `?secret=your-secret` to auto-authenticate). Concord WebUI automatically detects `external-ui` mode and connects directly to Concord.
+
 ### Migrating an Existing mihomo Configuration
 
-If you already have a `config.yaml`, place it at `./config/config.yaml` (mounted to `/data/concord/config.yaml` inside the container) before starting. Concord WebUI will automatically import it as the default profile.
+Place your existing `config.yaml` at `./config/config.yaml` (mounted to `/data/concord/config.yaml`) before starting. Concord WebUI automatically imports it as the default profile.
 
-### Keeping Concord Core Up to Date (CI Auto-Builds + Built-in Updater)
+### Keeping Concord Core Up to Date
 
-Two complementary mechanisms keep the Concord core synced with upstream `concord-net/concord`:
-
-1. **Automated GitHub Actions Tracking** ([`.github/workflows/docker.yml`](.github/workflows/docker.yml)):
-   - **2-hour upstream checks**: Compares the latest `concord-net/concord` release against OCI labels (`org.concord.version` and asset fingerprint) on `:latest`, skipping builds when already up to date.
-   - **Multi-arch build & dual-registry publish**: Once both `linux/amd64` and `linux/arm64` upstream binaries are uploaded, CI downloads and verifies them against `SHA256SUMS`, then pushes `:latest`, `:main`, semver tags (e.g. `:0.1.3`), and core-pinned tags (e.g. `:concord-v0.1.1-3`) to both **Docker Hub** (`frankie1024/concord-webui`) and **GHCR** (`ghcr.io/frankie1024/concord-webui`).
-   - **Manual pinned builds**: Trigger `Build and Publish Docker Image` from the Actions tab with any `concord_version` (e.g. `v0.1.1+3` or `latest`).
-   - **Host upgrade**: Run `docker compose pull && docker compose up -d` (or pair with Watchtower).
-2. **Built-in WebUI Core Updater** (**Settings → Concord Core Update**):
-   - **Hot updates without rebuilding the container**: Checks and downloads official prebuilt binaries into the persistent `/data/bin/concord` volume, automatically running `SHA256SUMS` verification, `--version` execution checks, and `config.yaml` compatibility checks before restarting the core.
-   - **Automatic backup & rollback**: Backs up the previous binary before swapping and automatically rolls back if the new core fails to start; you can also switch to historical releases, roll back to the previous binary, or restore the image-bundled binary at any time.
-   - **Scheduled auto-update & download acceleration**: Supports periodic background updates, prefers routing GitHub requests through the running Concord proxy (with automatic direct fallback), and supports custom GitHub download mirror prefixes.
-   - **Seamless image upgrades**: When you later pull a newer Docker image whose bundled core is newer than a previously hot-updated binary, Concord WebUI automatically prefers the newer bundled core.
+- **Automated CI Images**: GitHub Actions checks upstream `concord-net/concord` every 2 hours and publishes updated multi-arch images (`docker compose pull && docker compose up -d`).
+- **Built-in Core Updater**: Open **Settings → Concord Core Update** to hot-update `/data/bin/concord` directly from upstream `linux-musl.tar.gz` releases with SHA-256 verification, config compatibility checks, automatic rollback, scheduled updates, proxy routing, and custom GitHub mirror prefixes.
 
 ## Environment Variables
 
@@ -99,27 +99,30 @@ Two complementary mechanisms keep the Concord core synced with upstream `concord
 | `CONCORD_BIN` | `/usr/local/bin/concord` | Path to the bundled Concord binary |
 | `CONCORD_CONTROLLER` | `0.0.0.0:9090` | Concord `external-controller` REST API listen address |
 | `CONCORD_SECRET` | _(empty)_ | Optional secret for Concord `external-controller` |
-| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs (recommended if exposed publicly) |
+| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs |
 | `AUTO_START` | `true` | Whether to start the Concord core automatically on container boot |
+| `CONCORD_MEMORY_LIMIT` | _(auto)_ | Optional Concord memory limit (e.g. `256MiB`); auto-enabled only on containers with ≤ 512 MiB cgroup limit |
+| `CONCORD_MEMORY_WATCHDOG` | _(auto)_ | Force `true`/`false` for Concord's `--memory-watchdog` |
 
 ## Local Development
 
-Requires Node.js 22+:
+Requires **Go 1.24+** and **Node.js 22+**:
 
 ```bash
 npm run install:all
 
-# Terminal 1: start the backend control server (default port 5080)
-npm run dev:server
+# Terminal 1: start the Go control plane server (default port 5080)
+npm run dev:go
 
 # Terminal 2: start the Vite frontend dev server (default port 5173, proxies /api)
 npm run dev:web
 ```
 
-Production build:
+Production build & tests:
 
 ```bash
-npm run build
+npm run test:go
+npm run build        # builds web/dist (pre-compressed .br/.gz), web/dist-static, and backend/bin/concord-webui
 npm start
 ```
 
