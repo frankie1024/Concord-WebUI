@@ -93,7 +93,7 @@ LABEL org.opencontainers.image.source="https://github.com/frankie1024/Concord-We
 LABEL org.opencontainers.image.description="Ultra-lightweight Alpine Docker image (~50MB) with Go control plane, Concord musl Rust core, and FlClash Material You WebUI"
 LABEL org.opencontainers.image.licenses="MIT"
 
-RUN apk add --no-cache ca-certificates tzdata iproute2 iptables \
+RUN apk add --no-cache ca-certificates tzdata iproute2 iptables libgcc libstdc++ \
     && mkdir -p /data/concord /data/profiles
 
 WORKDIR /app
@@ -101,6 +101,28 @@ COPY --from=go-builder /out/concord-webui /usr/local/bin/concord-webui
 COPY --from=web-builder /src/web/dist /app/web/dist
 COPY --from=concord-fetcher /usr/local/bin/concord /usr/local/bin/concord
 COPY --from=concord-fetcher /usr/local/share/concord-release.json /usr/local/share/concord-release.json
+
+# Backward-compatibility shims for containers upgraded in-place from v0.1.x (node:24 base image)
+# where Docker panels preserve legacy ENTRYPOINT ["docker-entrypoint.sh"], CMD ["node", "/app/server/dist/index.js"],
+# or legacy HEALTHCHECK `node -e ...`. Fresh containers invoke /usr/local/bin/concord-webui directly.
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$#" -eq 0 ] || { [ "${1:-}" = "node" ] && [ "${2:-}" = "/app/server/dist/index.js" ]; }; then' \
+      '  exec /usr/local/bin/concord-webui' \
+      'fi' \
+      'exec "$@"' \
+      > /usr/local/bin/docker-entrypoint.sh \
+    && printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "${1:-}" = "-e" ]; then' \
+      '  exec /usr/local/bin/concord-webui healthcheck' \
+      'fi' \
+      'exec /usr/local/bin/concord-webui' \
+      > /usr/local/bin/node \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/node \
+    && /usr/local/bin/concord --version \
+    && /usr/local/bin/concord-webui --version \
+    && /usr/local/bin/docker-entrypoint.sh /usr/local/bin/concord --version
 
 ARG CONCORD_VERSION=latest
 ARG CONCORD_PUBLISHED_AT=""
@@ -127,4 +149,5 @@ EXPOSE 5080 7890 9090
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD ["/usr/local/bin/concord-webui", "healthcheck"]
 
+ENTRYPOINT []
 CMD ["/usr/local/bin/concord-webui"]

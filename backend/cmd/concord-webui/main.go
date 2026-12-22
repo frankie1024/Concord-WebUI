@@ -36,8 +36,14 @@ func runHealthcheck() int {
 
 func main() {
 	// Zero-overhead native Docker HEALTHCHECK subcommand (<1ms, ~2MB RAM vs 65ms/45MB node -e!)
-	if len(os.Args) > 1 && (os.Args[1] == "healthcheck" || os.Args[1] == "--healthcheck") {
-		os.Exit(runHealthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck", "--healthcheck":
+			os.Exit(runHealthcheck())
+		case "version", "--version", "-v":
+			fmt.Printf("concord-webui v%s\n", config.AppVersion)
+			return
+		}
 	}
 
 	cfg := config.Load()

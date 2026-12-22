@@ -277,14 +277,23 @@ func (m *Manager) ReloadBinarySelection() {
 	binPath := m.cfg.ConcordBin
 	binSource := "bundled"
 	activeMeta := bundledMeta
+	var avail bool
+	var ver *string
 	if useManaged {
-		binPath = m.ManagedBinaryPath()
-		binSource = "managed"
-		activeMeta = managedMeta
+		managedPath := m.ManagedBinaryPath()
+		avail, ver = detectBinaryAndVersion(managedPath)
+		if avail {
+			binPath = managedPath
+			binSource = "managed"
+			activeMeta = managedMeta
+		} else {
+			fmt.Fprintf(os.Stderr, "[concord-webui] Managed Concord binary at %s is not executable in this environment (e.g. glibc binary after Alpine upgrade); falling back to bundled binary %s\n", managedPath, m.cfg.ConcordBin)
+			avail, ver = detectBinaryAndVersion(binPath)
+		}
+	} else {
+		// Single combined binary + version check (eliminates spawning `concord --version` twice!)
+		avail, ver = detectBinaryAndVersion(binPath)
 	}
-
-	// Single combined binary + version check (eliminates spawning `concord --version` twice!)
-	avail, ver := detectBinaryAndVersion(binPath)
 
 	m.mu.Lock()
 	m.bundledReleaseMeta = bundledMeta
@@ -309,9 +318,6 @@ func detectBinaryAndVersion(binPath string) (bool, *string) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, binPath, "--version").CombinedOutput()
 	if err != nil {
-		if filepath.IsAbs(binPath) {
-			return true, nil
-		}
 		return false, nil
 	}
 	text := strings.TrimSpace(string(out))
