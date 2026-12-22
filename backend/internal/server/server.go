@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -71,7 +72,83 @@ type Server struct {
 	cachedLan *string
 	lanAt     time.Time
 
+	authLimiter *authRateLimiter
+
 	handler http.Handler
+}
+
+type authFailRecord struct {
+	failures  int
+	windowEnd time.Time
+	blockedTo time.Time
+}
+
+// authRateLimiter applies gentle per-IP brute-force protection without getting in the way
+// of normal users (allows 20 failed attempts per minute before a 60-second cooldown).
+type authRateLimiter struct {
+	mu      sync.Mutex
+	records map[string]*authFailRecord
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{records: make(map[string]*authFailRecord)}
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (l *authRateLimiter) isBlocked(ip string, now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec, ok := l.records[ip]
+	if !ok {
+		return false, 0
+	}
+	if !rec.blockedTo.IsZero() && now.Before(rec.blockedTo) {
+		secs := int(time.Until(rec.blockedTo).Seconds()) + 1
+		if secs < 1 {
+			secs = 1
+		}
+		return true, secs
+	}
+	return false, 0
+}
+
+func (l *authRateLimiter) recordFailure(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// Bound memory if sprayed from many spoofed/distinct IPs
+	if len(l.records) >= 1024 {
+		for k, r := range l.records {
+			if now.After(r.windowEnd) && now.After(r.blockedTo) {
+				delete(l.records, k)
+			}
+		}
+		if len(l.records) >= 1024 {
+			l.records = make(map[string]*authFailRecord)
+		}
+	}
+	rec, ok := l.records[ip]
+	if !ok || now.After(rec.windowEnd) {
+		rec = &authFailRecord{windowEnd: now.Add(time.Minute)}
+		l.records[ip] = rec
+	}
+	rec.failures++
+	if rec.failures >= 20 {
+		rec.blockedTo = now.Add(time.Minute)
+		rec.failures = 0
+	}
+}
+
+func (l *authRateLimiter) recordSuccess(ip string) {
+	l.mu.Lock()
+	delete(l.records, ip)
+	l.mu.Unlock()
 }
 
 var (
@@ -94,6 +171,7 @@ func New(
 		settings:     ss,
 		concordProxy: proxy.NewConcordHTTPProxy(cm),
 		cachedCaps:   detectEnvironmentCapabilitiesOnce(cfg),
+		authLimiter:  newAuthRateLimiter(),
 	}
 
 	s.hub = proxy.NewStreamHub(cm, func(includeOutput bool) any {
@@ -250,29 +328,79 @@ func (s *Server) buildSystemStatus(includeOutput bool) SystemStatusResponse {
 	return resp
 }
 
+// safeTokenEquals hashes both tokens with SHA-256 before constant-time comparison so
+// neither token content nor token length leaks through timing side channels.
 func safeTokenEquals(a, b string) bool {
-	if a == "" || b == "" || len(a) != len(b) {
+	if a == "" || b == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	ha := sha256.Sum256([]byte(a))
+	hb := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
 }
 
+// checkAuth validates Authorization: Bearer <token> for all requests, and—matching
+// upstream Concord's controller—only permits the ?web_token= query parameter on
+// WebSocket upgrade handshakes (since browser WebSocket APIs cannot set custom headers).
 func (s *Server) checkAuth(r *http.Request) bool {
 	if s.cfg.WebAuthToken == "" {
 		return true
 	}
-	auth := r.Header.Get("Authorization")
-	if strings.HasPrefix(auth, "Bearer ") {
-		if safeTokenEquals(strings.TrimPrefix(auth, "Bearer "), s.cfg.WebAuthToken) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		if safeTokenEquals(strings.TrimSpace(auth[7:]), s.cfg.WebAuthToken) {
 			return true
 		}
 	}
-	if q := r.URL.Query().Get("web_token"); q != "" {
-		if safeTokenEquals(q, s.cfg.WebAuthToken) {
-			return true
+	if isWebSocketUpgrade(r) {
+		if q := r.URL.Query().Get("web_token"); q != "" {
+			if safeTokenEquals(q, s.cfg.WebAuthToken) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func hasAuthAttempt(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return true
+	}
+	if r.URL.Query().Get("web_token") != "" {
+		return true
+	}
+	return false
+}
+
+func (s *Server) authorizeRequest(w http.ResponseWriter, r *http.Request) bool {
+	if s.cfg.WebAuthToken == "" {
+		return true
+	}
+	ip := clientIPFromRequest(r)
+	now := time.Now()
+	if blocked, retryAfter := s.authLimiter.isBlocked(ip, now); blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error":   "TOO_MANY_ATTEMPTS",
+			"message": "Too many invalid token attempts; please wait a moment and retry",
+		})
+		return false
+	}
+	if !s.checkAuth(r) {
+		// Only penalize requests that actually presented invalid credentials;
+		// bare unauthenticated SPA boot probes before the user enters a token in Settings
+		// should never trigger a 429 lockout.
+		if hasAuthAttempt(r) {
+			s.authLimiter.recordFailure(ip, now)
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{
+			"error":   "UNAUTHORIZED",
+			"message": "Invalid or missing web access token",
+		})
+		return false
+	}
+	s.authLimiter.recordSuccess(ip)
+	return true
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
@@ -293,8 +421,7 @@ func (s *Server) buildHandler() http.Handler {
 
 	// Multiplexed WebSocket hub (single WS per tab!)
 	mux.HandleFunc("GET /api/stream", func(w http.ResponseWriter, r *http.Request) {
-		if !s.checkAuth(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED", "message": "Invalid or missing web access token"})
+		if !s.authorizeRequest(w, r) {
 			return
 		}
 		s.hub.ServeMuxWS(w, r)
@@ -354,6 +481,10 @@ func (s *Server) buildHandler() http.Handler {
 		writeJSON(w, http.StatusOK, st)
 	}))
 	mux.HandleFunc("POST /api/core/update/apply", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.DisableCoreUpdater {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Core online updater is disabled by DISABLE_CORE_UPDATER"})
+			return
+		}
 		var body struct {
 			Tag string `json:"tag"`
 		}
@@ -366,6 +497,10 @@ func (s *Server) buildHandler() http.Handler {
 		writeJSON(w, http.StatusAccepted, st)
 	}))
 	mux.HandleFunc("POST /api/core/update/rollback", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.DisableCoreUpdater {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Core online updater is disabled by DISABLE_CORE_UPDATER"})
+			return
+		}
 		var body struct {
 			Target string `json:"target"`
 		}
@@ -619,16 +754,24 @@ func (s *Server) buildHandler() http.Handler {
 	// Static WebUI hosting with zero-CPU pre-compressed Brotli/Gzip + immutable /assets/* cache
 	mux.Handle("/", s.staticHandler())
 
-	return mux
+	return withSecurityHeaders(mux)
+}
+
+const uiContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https: ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.checkAuth(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{
-				"error":   "UNAUTHORIZED",
-				"message": "Invalid or missing web access token",
-			})
+		if !s.authorizeRequest(w, r) {
 			return
 		}
 		next(w, r)
@@ -696,6 +839,9 @@ func servePrecompressedFile(w http.ResponseWriter, r *http.Request, filePath, ca
 	}
 	if ct != "" {
 		w.Header().Set("Content-Type", ct)
+	}
+	if ext == ".html" {
+		w.Header().Set("Content-Security-Policy", uiContentSecurityPolicy)
 	}
 	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Add("Vary", "Accept-Encoding")

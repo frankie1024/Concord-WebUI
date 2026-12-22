@@ -36,7 +36,7 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - WEB_PORT=5080
-      - CONCORD_CONTROLLER=0.0.0.0:9090
+      - CONCORD_CONTROLLER=127.0.0.1:9090
       # - CONCORD_SECRET=your-controller-secret
       # - WEB_AUTH_TOKEN=your-web-access-token
       # - CONCORD_MEMORY_LIMIT=256MiB  # Optional manual override (auto-enabled only on <=512MiB containers)
@@ -63,7 +63,6 @@ docker run -d --name concord-webui --restart unless-stopped \
   --network host \
   -e TZ=Asia/Shanghai \
   -e WEB_PORT=5080 \
-  -e CONCORD_CONTROLLER=0.0.0.0:9090 \
   -v $(pwd)/data:/data \
   -v $(pwd)/config:/data/concord \
   frankie1024/concord-webui:latest
@@ -97,10 +96,12 @@ Place your existing `config.yaml` at `./config/config.yaml` (mounted to `/data/c
 | `DATA_DIR` | `/data` | Persistent data directory (profiles, settings, hot-updated core binaries) |
 | `CONCORD_HOME` | `/data/concord` | Concord working directory (contains `config.yaml`) |
 | `CONCORD_BIN` | `/usr/local/bin/concord` | Path to the bundled Concord binary |
-| `CONCORD_CONTROLLER` | `0.0.0.0:9090` | Concord `external-controller` REST API listen address |
+| `CONCORD_CONTROLLER` | `127.0.0.1:9090` | Concord `external-controller` address (loopback-only by default, proxied via port 5080; set `0.0.0.0:9090` + `CONCORD_SECRET` if external dashboards need direct access) |
 | `CONCORD_SECRET` | _(empty)_ | Optional secret for Concord `external-controller` |
-| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs |
+| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs (strongly recommended on public/untrusted networks) |
 | `AUTO_START` | `true` | Whether to start the Concord core automatically on container boot |
+| `DISABLE_CORE_UPDATER` | `false` | Set to `true` to disable online core update and rollback endpoints |
+| `BLOCK_PRIVATE_SUBSCRIPTIONS` | `false` | Set to `true` to block subscription imports from LAN/loopback IPs (keep `false` if using local Sub-Store) |
 | `CONCORD_MEMORY_LIMIT` | _(auto)_ | Optional Concord memory limit (e.g. `256MiB`); auto-enabled only on containers with ≤ 512 MiB cgroup limit |
 | `CONCORD_MEMORY_WATCHDOG` | _(auto)_ | Force `true`/`false` for Concord's `--memory-watchdog` |
 

@@ -36,7 +36,7 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - WEB_PORT=5080
-      - CONCORD_CONTROLLER=0.0.0.0:9090
+      - CONCORD_CONTROLLER=127.0.0.1:9090
       # - CONCORD_SECRET=your-controller-secret
       # - WEB_AUTH_TOKEN=your-web-access-token
       # - CONCORD_MEMORY_LIMIT=256MiB  # 可选手动内存上限（仅 <=512MiB 容器会自动启用保护）
@@ -63,7 +63,6 @@ docker run -d --name concord-webui --restart unless-stopped \
   --network host \
   -e TZ=Asia/Shanghai \
   -e WEB_PORT=5080 \
-  -e CONCORD_CONTROLLER=0.0.0.0:9090 \
   -v $(pwd)/data:/data \
   -v $(pwd)/config:/data/concord \
   frankie1024/concord-webui:latest
@@ -97,10 +96,12 @@ docker run -d --name concord-webui --restart unless-stopped \
 | `DATA_DIR` | `/data` | 持久化数据目录（订阅、配置与热更新内核） |
 | `CONCORD_HOME` | `/data/concord` | Concord 工作目录（`config.yaml` 所在目录） |
 | `CONCORD_BIN` | `/usr/local/bin/concord` | 内置 Concord 二进制路径 |
-| `CONCORD_CONTROLLER` | `0.0.0.0:9090` | Concord `external-controller` REST API 监听地址 |
+| `CONCORD_CONTROLLER` | `127.0.0.1:9090` | Concord `external-controller` 监听地址（默认仅本机回环，由 5080 统一代理；如需外部直连 9090，设为 `0.0.0.0:9090` 并配置 `CONCORD_SECRET`） |
 | `CONCORD_SECRET` | 空 | Concord `external-controller` 密钥（可选） |
-| `WEB_AUTH_TOKEN` | 空 | WebUI 与管理 API 的 Bearer 访问令牌（公网暴露建议设置） |
+| `WEB_AUTH_TOKEN` | 空 | WebUI 与管理 API 的 Bearer 访问令牌（公网/不可信局域网强烈建议设置） |
 | `AUTO_START` | `true` | 容器启动时是否自动拉起 Concord 内核 |
+| `DISABLE_CORE_UPDATER` | `false` | 设为 `true` 可禁用面板内的内核在线更新与回滚接口 |
+| `BLOCK_PRIVATE_SUBSCRIPTIONS` | `false` | 设为 `true` 禁止订阅导入访问局域网/回环 IP（使用本地 Sub-Store 时保持 `false`） |
 | `CONCORD_MEMORY_LIMIT` | 自动 | 可选手动指定 Concord 内存上限（如 `256MiB`）；仅在容器限额 ≤ 512 MiB 时自动启用 |
 | `CONCORD_MEMORY_WATCHDOG` | 自动 | 显式 `true`/`false` 控制是否启用 Concord `--memory-watchdog` |
 

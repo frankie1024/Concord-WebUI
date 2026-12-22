@@ -210,9 +210,28 @@ jobs:
             echo "- Decision: **${SHOULD_BUILD}** (\`${REASON}\`)"
           } >> "${GITHUB_STEP_SUMMARY}"
 
+  test-backend:
+    name: Run Go backend tests
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: backend/go.sum
+
+      - name: Run Go unit & security tests
+        working-directory: backend
+        run: go test -v -race ./...
+
   build-and-push:
     name: Build and push multi-arch image
-    needs: check-upstream
+    needs: [check-upstream, test-backend]
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:

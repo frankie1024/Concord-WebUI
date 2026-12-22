@@ -3,7 +3,6 @@ package settings
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/frankie1024/concord-webui/backend/internal/concord"
 	"github.com/frankie1024/concord-webui/backend/internal/config"
+	"github.com/frankie1024/concord-webui/backend/internal/netutil"
 	"github.com/frankie1024/concord-webui/backend/internal/profiles"
 	"github.com/frankie1024/concord-webui/backend/internal/updater"
 )
@@ -121,9 +121,11 @@ func (s *Store) Update(p Patch) (ServerSettings, error) {
 
 	if p.GithubProxyURL != nil {
 		cleaned := strings.TrimSpace(*p.GithubProxyURL)
-		if cleaned != "" && !strings.HasPrefix(strings.ToLower(cleaned), "http://") && !strings.HasPrefix(strings.ToLower(cleaned), "https://") {
-			s.mu.Unlock()
-			return s.settings, errors.New("GitHub 下载加速前缀必须以 http:// 或 https:// 开头")
+		if cleaned != "" {
+			if _, err := netutil.ValidateExternalURL(cleaned, false); err != nil {
+				s.mu.Unlock()
+				return s.settings, fmt.Errorf("GitHub 下载加速前缀无效: %w", err)
+			}
 		}
 		s.settings.GithubProxyURL = cleaned
 	}
@@ -432,7 +434,7 @@ func (s *Store) tickCoreCheck(respectInterval bool) {
 	}
 	s.RecordCoreCheck(checkedAt)
 
-	if cur.AutoUpdateCore && state.UpdateAvailable && state.Supported && state.LatestRelease != nil {
+	if !s.cfg.DisableCoreUpdater && cur.AutoUpdateCore && state.UpdateAvailable && state.Supported && state.LatestRelease != nil {
 		fmt.Printf("[concord-webui] Auto-updating Concord core to %s...\n", state.LatestRelease.Tag)
 		res, err := s.updater.ApplyUpdateAndWait("")
 		if err == nil && res.Phase == "success" {
@@ -458,5 +460,5 @@ func (s *Store) saveLocked() {
 	if err != nil {
 		return
 	}
-	_ = concord.AtomicWriteFile(s.filePath, b, 0o644)
+	_ = concord.AtomicWriteFile(s.filePath, b, 0o600)
 }

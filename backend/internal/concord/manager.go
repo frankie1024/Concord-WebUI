@@ -31,7 +31,7 @@ ipv6: true
 mode: rule
 log-level: info
 tcp-concurrent: true
-external-controller: 0.0.0.0:9090
+external-controller: 127.0.0.1:9090
 
 dns:
   enable: true
@@ -586,10 +586,10 @@ func AtomicWriteFile(destPath string, data []byte, perm os.FileMode) error {
 func (m *Manager) WriteActiveDirect(rawYaml string) (entryChanged bool, err error) {
 	desiredCtrl := m.cfg.ConcordController
 	if desiredCtrl == "" {
-		desiredCtrl = "0.0.0.0:9090"
+		desiredCtrl = "127.0.0.1:9090"
 	}
 	effective := override.PatchControllerFast(rawYaml, desiredCtrl, m.cfg.ConcordSecret)
-	if err := AtomicWriteFile(m.ConfigFilePath(), []byte(effective), 0o644); err != nil {
+	if err := AtomicWriteFile(m.ConfigFilePath(), []byte(effective), 0o600); err != nil {
 		return false, err
 	}
 
@@ -615,7 +615,7 @@ func (m *Manager) WriteActiveDirect(rawYaml string) (entryChanged bool, err erro
 func (m *Manager) WriteActiveCompose(sourcePath string, ov *override.ProfileOverride, profileName string, rawHint string) (entryChanged bool, err error) {
 	desiredCtrl := m.cfg.ConcordController
 	if desiredCtrl == "" {
-		desiredCtrl = "0.0.0.0:9090"
+		desiredCtrl = "127.0.0.1:9090"
 	}
 	recipeBytes, err := override.BuildComposeRecipe(
 		sourcePath,
@@ -628,7 +628,7 @@ func (m *Manager) WriteActiveCompose(sourcePath string, ov *override.ProfileOver
 	if err != nil {
 		return false, err
 	}
-	if err := AtomicWriteFile(m.ComposeFilePath(), recipeBytes, 0o644); err != nil {
+	if err := AtomicWriteFile(m.ComposeFilePath(), recipeBytes, 0o600); err != nil {
 		return false, err
 	}
 

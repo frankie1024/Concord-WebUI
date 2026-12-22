@@ -23,6 +23,7 @@ import (
 
 	"github.com/frankie1024/concord-webui/backend/internal/concord"
 	"github.com/frankie1024/concord-webui/backend/internal/config"
+	"github.com/frankie1024/concord-webui/backend/internal/netutil"
 	"github.com/frankie1024/concord-webui/backend/internal/override"
 	"gopkg.in/yaml.v3"
 )
@@ -101,7 +102,8 @@ func NewStore(cfg config.AppConfig, cm *concord.Manager) *Store {
 		indexPath:    filepath.Join(cfg.DataDir, "profiles.json"),
 		runtimeCache: make(map[string]runtimeCacheEntry),
 		httpClient: &http.Client{
-			Timeout: 25 * time.Second,
+			Timeout:       25 * time.Second,
+			CheckRedirect: netutil.SafeCheckRedirect(cfg.BlockPrivateSubscriptions),
 		},
 	}
 	s.loadIndex()
@@ -311,8 +313,8 @@ type ImportOptions struct {
 
 func (s *Store) ImportFromURL(ctx context.Context, rawURL, customName string, opts ImportOptions) (ProfileMeta, error) {
 	trimmed := strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(strings.ToLower(trimmed), "http://") && !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
-		return ProfileMeta{}, errors.New("Subscription URL must start with http:// or https://")
+	if _, err := netutil.ValidateExternalURL(trimmed, s.cfg.BlockPrivateSubscriptions); err != nil {
+		return ProfileMeta{}, fmt.Errorf("订阅链接不合法: %w", err)
 	}
 
 	fetched, err := s.fetchSubscription(ctx, trimmed)
@@ -333,7 +335,7 @@ func (s *Store) ImportFromURL(ctx context.Context, rawURL, customName string, op
 	}
 
 	stats := InspectYamlStatsFast(fetched.content)
-	if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(fetched.content), 0o644); err != nil {
+	if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(fetched.content), 0o600); err != nil {
 		return ProfileMeta{}, err
 	}
 
@@ -384,7 +386,7 @@ func (s *Store) CreateFromContent(name, content string) (ProfileMeta, error) {
 
 	id := shortID()
 	stats := InspectYamlStatsFast(content)
-	if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(content), 0o644); err != nil {
+	if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(content), 0o600); err != nil {
 		return ProfileMeta{}, err
 	}
 
@@ -438,8 +440,10 @@ func (s *Store) Update(id string, patch UpdatePatch) (ProfileMeta, error) {
 
 	if patch.URL != nil {
 		cleaned := strings.TrimSpace(*patch.URL)
-		if cleaned != "" && !strings.HasPrefix(strings.ToLower(cleaned), "http://") && !strings.HasPrefix(strings.ToLower(cleaned), "https://") {
-			return ProfileMeta{}, errors.New("Subscription URL must start with http:// or https://")
+		if cleaned != "" {
+			if _, err := netutil.ValidateExternalURL(cleaned, s.cfg.BlockPrivateSubscriptions); err != nil {
+				return ProfileMeta{}, fmt.Errorf("订阅链接不合法: %w", err)
+			}
 		}
 	}
 
@@ -467,7 +471,7 @@ func (s *Store) Update(id string, patch UpdatePatch) (ProfileMeta, error) {
 
 	// NOTE: If ONLY name/url/autoUpdate changed, we do ZERO YAML parsing & ZERO Concord reload!
 	if contentChanged {
-		if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(*patch.Content), 0o644); err != nil {
+		if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(*patch.Content), 0o600); err != nil {
 			return ProfileMeta{}, err
 		}
 	}
@@ -555,7 +559,7 @@ func (s *Store) Refresh(ctx context.Context, id string) (ProfileMeta, error) {
 	}
 
 	stats := InspectYamlStatsFast(fetched.content)
-	if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(fetched.content), 0o644); err != nil {
+	if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(fetched.content), 0o600); err != nil {
 		return ProfileMeta{}, err
 	}
 
@@ -672,6 +676,9 @@ type fetchedSub struct {
 }
 
 func (s *Store) fetchSubscription(ctx context.Context, targetURL string) (fetchedSub, error) {
+	if _, err := netutil.ValidateExternalURL(targetURL, s.cfg.BlockPrivateSubscriptions); err != nil {
+		return fetchedSub{}, fmt.Errorf("订阅链接不合法: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return fetchedSub{}, err
@@ -919,7 +926,7 @@ func (s *Store) bootstrapInitialProfile() {
 	}
 
 	id := "default"
-	_ = concord.AtomicWriteFile(s.profileFilePath(id), []byte(existing), 0o644)
+	_ = concord.AtomicWriteFile(s.profileFilePath(id), []byte(existing), 0o600)
 	_, _ = s.concord.WriteActiveDirect(existing)
 
 	stats := InspectYamlStatsFast(existing)
@@ -962,7 +969,7 @@ func (s *Store) saveIndexLocked() {
 	if err != nil {
 		return
 	}
-	_ = concord.AtomicWriteFile(s.indexPath, b, 0o644)
+	_ = concord.AtomicWriteFile(s.indexPath, b, 0o600)
 }
 
 func shortID() string {

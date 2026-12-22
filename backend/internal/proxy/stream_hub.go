@@ -4,20 +4,75 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/frankie1024/concord-webui/backend/internal/concord"
 	"github.com/gorilla/websocket"
 )
 
+const (
+	maxWSClients   = 128
+	wsMaxReadBytes = 8192
+)
+
 var wsUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 16384,
-	CheckOrigin:     func(_ *http.Request) bool { return true },
+	CheckOrigin:     checkWSOrigin,
+}
+
+func isLoopbackHostname(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func extractHostOnly(hostport string) string {
+	h, _, err := net.SplitHostPort(hostport)
+	if err == nil {
+		return strings.Trim(h, "[]")
+	}
+	return strings.Trim(hostport, "[]")
+}
+
+// checkWSOrigin defends against Cross-Site WebSocket Hijacking (CSWSH) while remaining
+// zero-config for LAN IPs, reverse proxies (Nginx/Caddy via X-Forwarded-Host), and
+// local Vite dev proxies (both Origin and Host on loopback).
+func checkWSOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// Non-browser clients (CLI, tests) do not send Origin; still gated by WEB_AUTH_TOKEN.
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+		first := strings.TrimSpace(strings.Split(xfh, ",")[0])
+		if first != "" && strings.EqualFold(u.Host, first) {
+			return true
+		}
+	}
+	// Allow local dev servers (e.g. Vite on localhost:5173 -> Go on 127.0.0.1:5080)
+	if isLoopbackHostname(u.Hostname()) && isLoopbackHostname(extractHostOnly(r.Host)) {
+		return true
+	}
+	return false
 }
 
 type ClientSub struct {
@@ -118,8 +173,9 @@ type StreamHub struct {
 	lastRawFull  []byte
 	lastConnStat map[string][2]int64 // id -> [download, upload]
 
-	httpClient *http.Client
-	stopCh     chan struct{}
+	httpClient   *http.Client
+	stopCh       chan struct{}
+	legacyWSUsed atomic.Int64
 }
 
 func NewStreamHub(cm *concord.Manager, statusProvider func(includeOutput bool) any) *StreamHub {
@@ -154,10 +210,19 @@ func (h *StreamHub) Stop() {
 }
 
 func (h *StreamHub) ServeMuxWS(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	tooMany := len(h.clients) >= maxWSClients
+	h.mu.RUnlock()
+	if tooMany {
+		http.Error(w, "Too many active WebSocket clients", http.StatusServiceUnavailable)
+		return
+	}
+
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(wsMaxReadBytes)
 
 	client := &muxClient{
 		conn:   conn,
@@ -687,10 +752,18 @@ func (h *StreamHub) BroadcastConcordState() {
 
 // ServeLegacyConcordWS handles direct /api/concord/* WebSocket passthrough for backward compatibility.
 func (h *StreamHub) ServeLegacyConcordWS(w http.ResponseWriter, r *http.Request) {
+	if h.legacyWSUsed.Add(1) > maxWSClients {
+		h.legacyWSUsed.Add(-1)
+		http.Error(w, "Too many active WebSocket clients", http.StatusServiceUnavailable)
+		return
+	}
+	defer h.legacyWSUsed.Add(-1)
+
 	clientConn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
+	clientConn.SetReadLimit(wsMaxReadBytes)
 	defer clientConn.Close()
 
 	trimmed := strings.TrimPrefix(r.URL.Path, "/api/concord")

@@ -24,11 +24,14 @@ import (
 
 	"github.com/frankie1024/concord-webui/backend/internal/concord"
 	"github.com/frankie1024/concord-webui/backend/internal/config"
+	"github.com/frankie1024/concord-webui/backend/internal/netutil"
 )
 
 const (
-	upstreamReleasesAPI = "https://api.github.com/repos/concord-net/concord/releases?per_page=10"
-	userAgent           = "Concord-WebUI-Updater/" + config.AppVersion
+	upstreamReleasesAPI        = "https://api.github.com/repos/concord-net/concord/releases?per_page=10"
+	upstreamDownloadURLPrefix  = "https://github.com/concord-net/concord/releases/download/"
+	userAgent                  = "Concord-WebUI-Updater/" + config.AppVersion
+	maxExtractedBinaryBytes    = 256 << 20
 )
 
 type CoreReleaseInfo struct {
@@ -393,7 +396,11 @@ func (u *Updater) httpClientFor(proxyPort int, timeout time.Duration) *http.Clie
 		pURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", proxyPort))
 		tr.Proxy = http.ProxyURL(pURL)
 	}
-	return &http.Client{Transport: tr, Timeout: timeout}
+	return &http.Client{
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: netutil.SafeCheckRedirect(false),
+	}
 }
 
 func (u *Updater) fetchBytesSmart(ctx context.Context, targetURL string, headers map[string]string, timeout time.Duration) ([]byte, error) {
@@ -597,6 +604,9 @@ func (u *Updater) CheckForUpdates(ctx context.Context) (CoreUpdateState, error) 
 }
 
 func (u *Updater) StartUpdateAsync(requestedTag string) (CoreUpdateState, error) {
+	if u.cfg.DisableCoreUpdater {
+		return u.GetState(), errors.New("内核在线更新已被环境变量 DISABLE_CORE_UPDATER 禁用")
+	}
 	u.mu.Lock()
 	if u.busy {
 		u.mu.Unlock()
@@ -794,6 +804,10 @@ func (u *Updater) executeUpdate(requestedTag string) {
 
 	assetName := *target.AssetName
 	downloadURL := *target.DownloadURL
+	if !strings.HasPrefix(downloadURL, upstreamDownloadURLPrefix) {
+		fail(errors.New("拒绝从非官方 concord-net/concord 发布地址下载内核"))
+		return
+	}
 	isTarGz := strings.HasSuffix(assetName, ".tar.gz")
 
 	var expectedSize int64
@@ -810,20 +824,15 @@ func (u *Updater) executeUpdate(requestedTag string) {
 	u.mu.Unlock()
 	u.emitState(true)
 
-	// Start parallel SHA256SUMS fetch ONLY if GitHub assetDigest is missing
+	// Start parallel SHA256SUMS fetch ONLY if GitHub assetDigest is missing.
+	// Security: ALWAYS obtain expected SHA-256 from official GitHub (API digest or official
+	// SHA256SUMS via proxy/direct) — NEVER trust a third-party download mirror for checksums.
 	expectedShaCh := make(chan string, 1)
 	if target.AssetDigest != nil && strings.HasPrefix(*target.AssetDigest, "sha256:") {
 		expectedShaCh <- strings.ToLower(strings.TrimPrefix(*target.AssetDigest, "sha256:"))
-	} else if target.SHA256SumsURL != nil {
+	} else if target.SHA256SumsURL != nil && strings.HasPrefix(*target.SHA256SumsURL, upstreamDownloadURLPrefix) {
 		go func(sumsURL string) {
-			u.mu.RLock()
-			mirror := u.opts.GithubProxyURL
-			u.mu.RUnlock()
-			tryURL := applyGithubProxy(sumsURL, mirror)
-			data, err := u.fetchBytesSmart(context.Background(), tryURL, map[string]string{"User-Agent": userAgent}, 15*time.Second)
-			if err != nil && tryURL != sumsURL {
-				data, err = u.fetchBytesSmart(context.Background(), sumsURL, map[string]string{"User-Agent": userAgent}, 15*time.Second)
-			}
+			data, err := u.fetchBytesSmart(context.Background(), sumsURL, map[string]string{"User-Agent": userAgent}, 15*time.Second)
 			if err != nil {
 				expectedShaCh <- ""
 				return
@@ -861,7 +870,11 @@ func (u *Updater) executeUpdate(requestedTag string) {
 	u.emitState(true)
 
 	expectedSha := <-expectedShaCh
-	if expectedSha != "" && !strings.EqualFold(actualSha, expectedSha) {
+	if expectedSha == "" {
+		fail(errors.New("未能从官方 GitHub 获取 SHA-256 校验和，为防止二进制被篡改已中止安装（请检查 GitHub 连通性）"))
+		return
+	}
+	if !strings.EqualFold(actualSha, expectedSha) {
 		fail(fmt.Errorf("SHA-256 校验失败（期望 %s...，实际 %s...）", safePrefix(expectedSha, 12), safePrefix(actualSha, 12)))
 		return
 	}
@@ -1121,10 +1134,14 @@ func extractConcordFromTarGz(archivePath, destBinPath string) error {
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, tr)
+			written, copyErr := io.Copy(out, io.LimitReader(tr, maxExtractedBinaryBytes+1))
 			closeErr := out.Close()
 			if copyErr != nil {
 				return copyErr
+			}
+			if written > maxExtractedBinaryBytes {
+				_ = os.Remove(destBinPath)
+				return errors.New("压缩包中的可执行文件体积超出安全上限")
 			}
 			return closeErr
 		}
@@ -1133,6 +1150,9 @@ func extractConcordFromTarGz(archivePath, destBinPath string) error {
 }
 
 func (u *Updater) Rollback(target string) (CoreUpdateState, error) {
+	if u.cfg.DisableCoreUpdater {
+		return u.GetState(), errors.New("内核在线更新与回滚已被环境变量 DISABLE_CORE_UPDATER 禁用")
+	}
 	u.mu.Lock()
 	if u.busy {
 		u.mu.Unlock()

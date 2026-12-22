@@ -138,12 +138,12 @@ ENV WEB_HOST=0.0.0.0 \
     DATA_DIR=/data \
     WEB_DIST_DIR=/app/web/dist \
     CONCORD_BIN=/usr/local/bin/concord \
-    CONCORD_CONTROLLER=0.0.0.0:9090 \
+    CONCORD_CONTROLLER=127.0.0.1:9090 \
     AUTO_START=true \
     TZ=Asia/Shanghai
 
 VOLUME ["/data"]
-EXPOSE 5080 7890 9090
+EXPOSE 5080 7890
 
 # Native sub-millisecond Go healthcheck (~2MB RAM vs 65ms/45MB Node spawn)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

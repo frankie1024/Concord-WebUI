@@ -33,10 +33,12 @@ type AppConfig struct {
 	ConcordSecret       string
 	AutoStart           bool
 	WebAuthToken        string
-	WebDistDir          string
-	MemoryLimitOverride uint64 // CONCORD_MEMORY_LIMIT (bytes, 0 = auto)
-	MemoryWatchdogEnv   string // "true", "false", or "" (auto)
-	Resources           ResourceProfile
+	WebDistDir                string
+	MemoryLimitOverride       uint64 // CONCORD_MEMORY_LIMIT (bytes, 0 = auto)
+	MemoryWatchdogEnv         string // "true", "false", or "" (auto)
+	DisableCoreUpdater        bool   // DISABLE_CORE_UPDATER=true
+	BlockPrivateSubscriptions bool   // BLOCK_PRIVATE_SUBSCRIPTIONS=true
+	Resources                 ResourceProfile
 }
 
 func resolveDefaultDataDir() string {
@@ -235,7 +237,10 @@ func Load() AppConfig {
 
 	controller := strings.TrimSpace(os.Getenv("CONCORD_CONTROLLER"))
 	if controller == "" {
-		controller = "0.0.0.0:9090"
+		// Default to loopback so Concord's raw REST API isn't accidentally exposed
+		// when the user protects WebUI with WEB_AUTH_TOKEN. Set CONCORD_CONTROLLER=0.0.0.0:9090
+		// (along with CONCORD_SECRET) if external dashboards need direct access to port 9090.
+		controller = "127.0.0.1:9090"
 	}
 
 	autoStart := true
@@ -243,22 +248,27 @@ func Load() AppConfig {
 		autoStart = false
 	}
 
+	disableCoreUpdater := strings.EqualFold(strings.TrimSpace(os.Getenv("DISABLE_CORE_UPDATER")), "true")
+	blockPrivateSubs := strings.EqualFold(strings.TrimSpace(os.Getenv("BLOCK_PRIVATE_SUBSCRIPTIONS")), "true")
+
 	res := DetectResources()
 	ApplyAdaptiveGoRuntime(res)
 
 	return AppConfig{
-		WebHost:             webHost,
-		WebPort:             port,
-		DataDir:             dataDir,
-		ConcordHome:         concordHome,
-		ConcordBin:          resolveDefaultConcordBin(),
-		ConcordController:   controller,
-		ConcordSecret:       os.Getenv("CONCORD_SECRET"),
-		AutoStart:           autoStart,
-		WebAuthToken:        os.Getenv("WEB_AUTH_TOKEN"),
-		WebDistDir:          resolveDefaultWebDistDir(),
-		MemoryLimitOverride: parseMemoryEnv(os.Getenv("CONCORD_MEMORY_LIMIT")),
-		MemoryWatchdogEnv:   strings.ToLower(strings.TrimSpace(os.Getenv("CONCORD_MEMORY_WATCHDOG"))),
-		Resources:           res,
+		WebHost:                   webHost,
+		WebPort:                   port,
+		DataDir:                   dataDir,
+		ConcordHome:               concordHome,
+		ConcordBin:                resolveDefaultConcordBin(),
+		ConcordController:         controller,
+		ConcordSecret:             os.Getenv("CONCORD_SECRET"),
+		AutoStart:                 autoStart,
+		WebAuthToken:              os.Getenv("WEB_AUTH_TOKEN"),
+		WebDistDir:                resolveDefaultWebDistDir(),
+		MemoryLimitOverride:       parseMemoryEnv(os.Getenv("CONCORD_MEMORY_LIMIT")),
+		MemoryWatchdogEnv:         strings.ToLower(strings.TrimSpace(os.Getenv("CONCORD_MEMORY_WATCHDOG"))),
+		DisableCoreUpdater:        disableCoreUpdater,
+		BlockPrivateSubscriptions: blockPrivateSubs,
+		Resources:                 res,
 	}
 }

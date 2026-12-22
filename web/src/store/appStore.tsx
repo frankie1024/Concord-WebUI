@@ -96,6 +96,26 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function scrubSensitiveQueryParams(): void {
+  if (typeof window === 'undefined' || !window.location?.search) return;
+  const params = new URLSearchParams(window.location.search);
+  let mutated = false;
+  for (const key of ['secret', 'token', 'web_token']) {
+    if (params.has(key)) {
+      params.delete(key);
+      mutated = true;
+    }
+  }
+  if (!mutated) return;
+  const qs = params.toString();
+  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash || ''}`;
+  try {
+    window.history.replaceState(null, '', nextUrl);
+  } catch {
+    // ignore history API errors in restricted contexts
+  }
+}
+
 function buildInitialConnectionSettings(): ConnectionSettings {
   const saved = readStorage<Partial<ConnectionSettings>>(STORAGE_KEYS.conn, {});
   const params = new URLSearchParams(window.location.search);
@@ -183,6 +203,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const api = useMemo(() => new ApiClient(connSettings), [connSettings]);
 
+  // Scrub ?secret= / ?token= / ?web_token= from the address bar after initial state hydration
+  // (in useEffect rather than the state initializer so React StrictMode double-renders stay safe)
+  useEffect(() => {
+    scrubSensitiveQueryParams();
+  }, []);
+
   // Visibility tracking (pause background churn when tab is hidden)
   useEffect(() => {
     const onVis = () => setPageVisible(!document.hidden);
@@ -222,7 +248,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!cancelled && (vRes.ok || vRes.status === 401)) {
           setIsStaticExternalUi(true);
           const params = new URLSearchParams(window.location.search);
-          const secret = params.get('secret') || params.get('token') || connSettings.remoteSecret || '';
+          const querySecret = params.get('secret') || params.get('token');
+          if (querySecret) {
+            scrubSensitiveQueryParams();
+          }
+          const secret = querySecret || connSettings.remoteSecret || '';
           setConnSettingsState({
             mode: 'remote',
             remoteUrl: window.location.origin,

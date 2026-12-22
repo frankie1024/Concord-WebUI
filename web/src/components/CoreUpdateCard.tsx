@@ -49,6 +49,19 @@ const PHASE_LABELS: Record<CoreUpdatePhase, string> = {
   error: '更新失败',
 };
 
+function safeExternalHttpUrl(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:' || u.protocol === 'http:') {
+      return u.toString();
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return undefined;
+}
+
 export const CoreUpdateCard: React.FC = () => {
   const {
     api,
@@ -385,11 +398,11 @@ export const CoreUpdateCard: React.FC = () => {
         <div className="rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[var(--md-text-muted)]">上游最新版本</span>
-            {latest?.htmlUrl && (
+            {safeExternalHttpUrl(latest?.htmlUrl) && (
               <a
-                href={latest.htmlUrl}
+                href={safeExternalHttpUrl(latest?.htmlUrl)}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--md-primary)] hover:underline"
               >
                 Release 详情 <ExternalLink className="w-3 h-3" />
@@ -590,15 +603,17 @@ export const CoreUpdateCard: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <a
-                      href={rel.htmlUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="p-1.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)]"
-                      title="在 GitHub 查看 Release"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
+                    {safeExternalHttpUrl(rel.htmlUrl) && (
+                      <a
+                        href={safeExternalHttpUrl(rel.htmlUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-1.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)]"
+                        title="在 GitHub 查看 Release"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
                     {rel.downloadUrl && (
                       <button
                         type="button"

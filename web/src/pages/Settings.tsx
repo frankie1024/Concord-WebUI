@@ -131,11 +131,13 @@ sniffer:
     id: 'controller',
     title: '外部控制器地址与密钥 (external-controller / secret)',
     summary:
-      '托管模式下为防止改错地址导致面板失联，external-controller 与 secret 由容器环境变量统一注入。如需调整，请修改 docker-compose.yml 环境变量后重启容器。',
+      '托管模式下默认仅在本机回环 127.0.0.1:9090 监听，由 WebUI 5080 端口统一代理和鉴权。如需用 Metacubexd / Zashboard 等外部面板直连 9090，请显式设为 0.0.0.0:9090 并务必配置 CONCORD_SECRET。',
     snippetLabel: 'docker-compose.yml',
     snippet: `environment:
-  - CONCORD_CONTROLLER=0.0.0.0:9090
-  - CONCORD_SECRET=your-secret-here`,
+  - WEB_AUTH_TOKEN=your-web-token       # 公网/多人局域网建议设置
+  # 如需外部面板直连 9090 端口，再取消下方两行注释：
+  # - CONCORD_CONTROLLER=0.0.0.0:9090
+  # - CONCORD_SECRET=your-secret-here`,
   },
 ];
 

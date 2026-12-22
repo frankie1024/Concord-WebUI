@@ -254,7 +254,7 @@ func BuildComposeRecipe(
 
 	// Always enforce container-managed controller & optional secret LAST so overrides cannot break WebUI access
 	if controller == "" {
-		controller = "0.0.0.0:9090"
+		controller = "127.0.0.1:9090"
 	}
 	patches = append(patches, ComposePatchEntry{
 		Op:    "replace",
@@ -275,7 +275,7 @@ func BuildComposeRecipe(
 			return nil, err
 		}
 		adapted := BuildCompatScript(norm.Script, profileName)
-		if err := os.WriteFile(scriptDestPath, []byte(adapted), 0o644); err != nil {
+		if err := os.WriteFile(scriptDestPath, []byte(adapted), 0o600); err != nil {
 			return nil, err
 		}
 		scriptRef = scriptDestPath
@@ -316,7 +316,7 @@ func deepMerge(dst, src map[string]any) map[string]any {
 // text patching — ~40x faster than full YAML parse+dump and preserves comments & formatting!
 func PatchControllerFast(rawYaml, controller, secret string) string {
 	if controller == "" {
-		controller = "0.0.0.0:9090"
+		controller = "127.0.0.1:9090"
 	}
 	lines := strings.Split(rawYaml, "\n")
 	ctrlLine := fmt.Sprintf("external-controller: %q", controller)
@@ -443,7 +443,7 @@ func RenderEffectivePreview(rawYaml string, ov *ProfileOverride, controller, sec
 	}
 
 	if controller == "" {
-		controller = "0.0.0.0:9090"
+		controller = "127.0.0.1:9090"
 	}
 	cfgMap["external-controller"] = controller
 	if secret != "" {

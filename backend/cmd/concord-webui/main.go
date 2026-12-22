@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,7 +64,11 @@ func main() {
 		Addr:              addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
+
+	warnSecurityPosture(cfg)
 
 	// Start Concord asynchronously AFTER binding HTTP so WebUI is reachable in ~5ms!
 	if cfg.AutoStart && cm.GetStatus(false).BinaryAvailable {
@@ -93,4 +99,28 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)
+}
+
+func isLoopbackBindHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func warnSecurityPosture(cfg config.AppConfig) {
+	if cfg.WebAuthToken == "" && !isLoopbackBindHost(cfg.WebHost) {
+		fmt.Fprintf(os.Stderr, "[concord-webui] [security] WEB_AUTH_TOKEN is empty while listening on %s:%d — set WEB_AUTH_TOKEN before exposing to untrusted networks.\n", cfg.WebHost, cfg.WebPort)
+	}
+	ctrlHost := cfg.ConcordController
+	if h, _, err := net.SplitHostPort(ctrlHost); err == nil {
+		ctrlHost = h
+	}
+	if cfg.ConcordSecret == "" && !isLoopbackBindHost(ctrlHost) {
+		fmt.Fprintf(os.Stderr, "[concord-webui] [security] CONCORD_CONTROLLER (%s) is bound to a non-loopback address without CONCORD_SECRET — anyone who can reach port 9090 controls Concord directly.\n", cfg.ConcordController)
+	}
 }

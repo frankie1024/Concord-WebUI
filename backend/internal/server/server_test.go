@@ -16,6 +16,7 @@ import (
 
 	"github.com/frankie1024/concord-webui/backend/internal/concord"
 	"github.com/frankie1024/concord-webui/backend/internal/config"
+	"github.com/frankie1024/concord-webui/backend/internal/netutil"
 	"github.com/frankie1024/concord-webui/backend/internal/override"
 	"github.com/frankie1024/concord-webui/backend/internal/profiles"
 	"github.com/frankie1024/concord-webui/backend/internal/server"
@@ -318,4 +319,150 @@ func TestEndToEndServerProxyCompressionAndMuxDeltaWS(t *testing.T) {
 		t.Fatalf("rename failed: %v", err)
 	}
 	t.Logf("Rename-only update on 30k-rule profile with active override: %v", renameDur)
+}
+
+func TestSecurityHardening(t *testing.T) {
+	tmpDir := t.TempDir()
+	webDir := filepath.Join(tmpDir, "web")
+	_ = os.MkdirAll(webDir, 0o755)
+	_ = os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<!doctype html><html><body>ok</body></html>"), 0o644)
+
+	cfg := config.AppConfig{
+		WebHost:            "127.0.0.1",
+		WebPort:            0,
+		DataDir:            tmpDir,
+		ConcordHome:        filepath.Join(tmpDir, "concord"),
+		ConcordBin:         "/nonexistent/concord",
+		ConcordController:  "127.0.0.1:9090",
+		AutoStart:          false,
+		WebAuthToken:       "my-strong-token",
+		WebDistDir:         webDir,
+		DisableCoreUpdater: true,
+	}
+
+	cm := concord.NewManager(cfg)
+	cm.Init()
+	ps := profiles.NewStore(cfg, cm)
+	up := updater.New(cfg, cm)
+	ss := settings.NewStore(cfg, ps, up, cm)
+	defer ss.Stop()
+	srv := server.New(cfg, cm, ps, up, ss)
+	defer srv.Stop()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Security headers + CSP on HTML
+	resHTML, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET / failed: %v", err)
+	}
+	resHTML.Body.Close()
+	if resHTML.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing X-Content-Type-Options: nosniff")
+	}
+	if resHTML.Header.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("missing X-Frame-Options: DENY")
+	}
+	if resHTML.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("missing Referrer-Policy: no-referrer")
+	}
+	if !strings.Contains(resHTML.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("missing CSP on index.html: %q", resHTML.Header.Get("Content-Security-Policy"))
+	}
+
+	// 2. Query ?web_token= MUST be rejected on regular HTTP endpoints
+	resQuery, err := http.Get(ts.URL + "/api/system/status?web_token=my-strong-token")
+	if err != nil {
+		t.Fatalf("GET with query token failed: %v", err)
+	}
+	resQuery.Body.Close()
+	if resQuery.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for HTTP query web_token, got %d", resQuery.StatusCode)
+	}
+
+	// 3. Cross-site WebSocket Origin MUST be rejected (CSWSH protection)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/stream?web_token=my-strong-token"
+	evilHdr := http.Header{"Origin": []string{"https://evil.example"}}
+	if _, resp, err := websocket.DefaultDialer.Dial(wsURL, evilHdr); err == nil {
+		t.Fatalf("expected cross-origin WS to be rejected")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin WS, got resp=%v err=%v", resp, err)
+	}
+
+	// 4. Same-origin & local Vite dev loopback Origin MUST succeed on WS
+	for _, okOrigin := range []string{ts.URL, "http://localhost:5173"} {
+		hdr := http.Header{"Origin": []string{okOrigin}}
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+		if err != nil {
+			t.Fatalf("expected WS with origin %q to succeed, got %v", okOrigin, err)
+		}
+		conn.Close()
+	}
+
+	// 5. DISABLE_CORE_UPDATER=true blocks apply & rollback with 403
+	reqApply, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/core/update/apply", bytes.NewBufferString(`{}`))
+	reqApply.Header.Set("Authorization", "Bearer my-strong-token")
+	resApply, err := http.DefaultClient.Do(reqApply)
+	if err != nil {
+		t.Fatalf("POST update/apply failed: %v", err)
+	}
+	resApply.Body.Close()
+	if resApply.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when DISABLE_CORE_UPDATER=true, got %d", resApply.StatusCode)
+	}
+
+	// 6a. Bare missing-token SPA boot polls MUST NOT trip 429 lockout
+	for i := 0; i < 25; i++ {
+		r, err := http.Get(ts.URL + "/api/system/status")
+		if err != nil {
+			t.Fatalf("missing-token request failed: %v", err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 (not 429) for missing-token boot polls, got %d on attempt %d", r.StatusCode, i+1)
+		}
+	}
+
+	// 6b. Auth brute-force limiter returns 429 after 20 invalid token guesses
+	got429 := false
+	for i := 0; i < 25; i++ {
+		reqBad, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/system/status", nil)
+		reqBad.Header.Set("Authorization", "Bearer wrong-token")
+		r, err := http.DefaultClient.Do(reqBad)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		r.Body.Close()
+		if r.StatusCode == http.StatusTooManyRequests {
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatalf("expected 429 rate limit after repeated invalid tokens")
+	}
+
+	// 7. URL / SSRF guard: always block metadata & non-http(s); keep LAN Sub-Store working by default
+	blockedAlways := []string{
+		"file:///etc/passwd",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"http://[fe80::1]/sub",
+	}
+	for _, raw := range blockedAlways {
+		if _, err := netutil.ValidateExternalURL(raw, false); err == nil {
+			t.Fatalf("expected %q to be blocked even with blockPrivate=false", raw)
+		}
+	}
+	if _, err := netutil.ValidateExternalURL("http://192.168.1.5:3001/download/sub", false); err != nil {
+		t.Fatalf("expected local LAN Sub-Store URL to be allowed by default, got %v", err)
+	}
+	if _, err := netutil.ValidateExternalURL("http://192.168.1.5:3001/download/sub", true); err == nil {
+		t.Fatalf("expected local LAN URL to be blocked when blockPrivate=true")
+	}
+	if _, err := netutil.ValidateExternalURL("https://sub.example.com/clash.yaml", true); err != nil {
+		t.Fatalf("expected public HTTPS URL to be allowed, got %v", err)
+	}
 }
