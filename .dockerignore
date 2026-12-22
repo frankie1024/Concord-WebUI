@@ -1,0 +1,11 @@
+node_modules
+server/node_modules
+web/node_modules
+server/dist
+web/dist
+data
+config
+.git
+.github
+*.log
+.DS_Store

@@ -1,0 +1,22 @@
+services:
+  concord-web:
+    image: ghcr.io/frankie1024/concord-web:latest
+    # 如需本地自行构建，可取消注释 build 并注释上面的 image
+    # build: .
+    container_name: concord-web
+    restart: unless-stopped
+    network_mode: host  # 直接使用宿主机网络，原生支持 IPv6
+    environment:
+      - TZ=Asia/Shanghai
+      - WEB_PORT=5080                   # WebUI 访问端口 (http://<宿主机IP>:5080)
+      - CONCORD_CONTROLLER=0.0.0.0:9090 # Concord REST API 监听地址
+      - CONCORD_SECRET=                 # 可选：为 Concord external-controller 设置密钥
+      - WEB_AUTH_TOKEN=                 # 可选：为 WebUI 与管理接口设置访问令牌
+      - AUTO_START=true
+    volumes:
+      - ./data:/data                    # 持久化订阅列表、配置与 Concord 数据
+    # 如需开启 Concord 原生 Rust TUN 模式，取消下面 4 行注释：
+    # cap_add:
+    #   - NET_ADMIN
+    # devices:
+    #   - /dev/net/tun:/dev/net/tun
