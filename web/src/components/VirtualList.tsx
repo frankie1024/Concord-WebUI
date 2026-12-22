@@ -48,7 +48,18 @@ export function VirtualList<T>({
   }, []);
 
   const totalHeight = items.length * itemHeight;
-  const startIndex = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
+  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
+  const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el && el.scrollTop > maxScrollTop) {
+      el.scrollTop = maxScrollTop;
+      setScrollTop(maxScrollTop);
+    }
+  }, [maxScrollTop]);
+
+  const startIndex = Math.max(0, Math.floor(effectiveScrollTop / itemHeight) - overscan);
   const visibleCount = Math.ceil(viewportHeight / itemHeight) + overscan * 2;
   const endIndex = Math.min(items.length, startIndex + visibleCount);
   const offsetY = startIndex * itemHeight;
@@ -60,7 +71,7 @@ export function VirtualList<T>({
       ref={containerRef}
       onScroll={onScroll}
       className={`overflow-y-auto ${className}`}
-      style={{ maxHeight, contain: 'strict' }}
+      style={{ maxHeight, contain: 'content' }}
     >
       <div style={{ height: totalHeight, position: 'relative' }}>
         <div
