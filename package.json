@@ -1,5 +1,5 @@
 {
-  "name": "concord-web",
+  "name": "concord-webui",
   "version": "1.0.0",
   "private": true,
   "description": "All-in-one Docker image & FlClash Material You WebUI for Concord (FlClash's Rust proxy core)",

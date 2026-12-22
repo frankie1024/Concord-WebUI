@@ -43,7 +43,8 @@ RUN --mount=type=secret,id=github_token \
     chmod +x /usr/local/bin/concord
 
 FROM node:24-trixie-slim AS runtime
-LABEL org.opencontainers.image.source="https://github.com/frankie1024/concord-web"
+LABEL org.opencontainers.image.title="Concord WebUI"
+LABEL org.opencontainers.image.source="https://github.com/frankie1024/Concord-WebUI"
 LABEL org.opencontainers.image.description="All-in-one Docker image for Concord (FlClash Rust Core) with FlClash Material You WebUI"
 LABEL org.opencontainers.image.licenses="MIT"
 

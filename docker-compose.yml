@@ -4,11 +4,11 @@
 #   - 7890 : Concord 混合代理端口 HTTP/SOCKS5 (以 config.yaml 中 mixed-port 为准)
 #   - 9090 : Concord external-controller REST API
 services:
-  concord:
-    image: ghcr.io/frankie1024/concord-web:latest
+  concord-webui:
+    image: ghcr.io/frankie1024/concord-webui:latest
     # 如需本地自行构建，可取消注释 build 并注释上面的 image
     # build: .
-    container_name: concord
+    container_name: concord-webui
     restart: unless-stopped
     network_mode: host  # 直接使用宿主机网络，原生支持 IPv6
     environment:

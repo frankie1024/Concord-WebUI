@@ -25,7 +25,7 @@ async function main() {
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'concord-web' });
+    res.json({ ok: true, service: 'concord-webui' });
   });
 
   // Optional auth guard for all /api/* routes when WEB_AUTH_TOKEN is configured
@@ -184,7 +184,7 @@ async function main() {
     });
   } else {
     app.get('/', (_req, res) => {
-      res.status(200).send('Concord Web server is running. Build web/dist to serve the WebUI.');
+      res.status(200).send('Concord WebUI server is running. Build web/dist to serve the WebUI.');
     });
   }
 
@@ -192,12 +192,12 @@ async function main() {
   attachConcordWsProxy(server, concord, cfg.webAuthToken);
 
   server.listen(cfg.webPort, cfg.webHost, () => {
-    console.log(`[concord-web] Listening on http://${cfg.webHost}:${cfg.webPort}`);
-    console.log(`[concord-web] Data dir: ${cfg.dataDir} | Concord home: ${cfg.concordHome}`);
+    console.log(`[concord-webui] Listening on http://${cfg.webHost}:${cfg.webPort}`);
+    console.log(`[concord-webui] Data dir: ${cfg.dataDir} | Concord home: ${cfg.concordHome}`);
   });
 
   const shutdown = async (signal: string) => {
-    console.log(`[concord-web] Received ${signal}, shutting down...`);
+    console.log(`[concord-webui] Received ${signal}, shutting down...`);
     await concord.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
@@ -208,6 +208,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[concord-web] Fatal startup error:', err);
+  console.error('[concord-webui] Fatal startup error:', err);
   process.exit(1);
 });

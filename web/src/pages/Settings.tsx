@@ -284,7 +284,7 @@ export const SettingsPage: React.FC = () => {
       <section className="md-card p-5 space-y-2.5 text-xs text-[var(--md-text-muted)]">
         <div className="flex items-center gap-2 text-[var(--md-text)]">
           <Info className="w-4 h-4 text-[var(--md-primary)]" />
-          <h2 className="text-base font-semibold">关于 Concord Web</h2>
+          <h2 className="text-base font-semibold">关于 Concord WebUI</h2>
         </div>
         <p>
           基于 FlClash 新一代 Rust 内核 <strong>Concord</strong> 构建的一体化 Docker 代理面板，采用仿 FlClash Material You 设计语言，支持订阅管理、配置校验、节点测速、连接监控与运行时热切换。

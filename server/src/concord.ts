@@ -2,6 +2,7 @@ import { ChildProcess, execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import yaml from 'js-yaml';
 import type { AppConfig } from './config.js';
@@ -266,7 +267,9 @@ export class ConcordManager {
     this.stopping = false;
     this.lastError = null;
     this.lastExitCode = null;
-    this.pushOutput(`[concord-web] Starting Concord: ${this.cfg.concordBin} run -d ${this.cfg.concordHome} -c ${this.configFilePath}`);
+    const startMsg = `[concord-webui] Starting Concord: ${this.cfg.concordBin} run -d ${this.cfg.concordHome} -c ${this.configFilePath}`;
+    console.log(startMsg);
+    this.pushOutput(startMsg);
 
     const proc = spawn(
       this.cfg.concordBin,
@@ -280,20 +283,38 @@ export class ConcordManager {
     this.child = proc;
     this.startedAt = new Date();
 
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
-        if (line.trim()) this.pushOutput(line);
-      }
-    });
+    const attachLineStream = (
+      stream: NodeJS.ReadableStream | null,
+      target: NodeJS.WriteStream
+    ) => {
+      if (!stream) return;
+      const decoder = new StringDecoder('utf8');
+      let buffer = '';
+      stream.on('data', (chunk: Buffer) => {
+        buffer += decoder.write(chunk);
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          target.write(`${line}\n`);
+          this.pushOutput(line);
+        }
+      });
+      stream.on('end', () => {
+        const tail = (buffer + decoder.end()).trim();
+        if (tail) {
+          target.write(`${tail}\n`);
+          this.pushOutput(tail);
+        }
+      });
+    };
 
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
-        if (line.trim()) this.pushOutput(`[stderr] ${line}`);
-      }
-    });
+    attachLineStream(proc.stdout, process.stdout);
+    attachLineStream(proc.stderr, process.stderr);
 
     proc.on('error', (err) => {
       this.lastError = err.message;
+      console.error(`[concord-webui] Concord process error: ${err.message}`);
       this.pushOutput(`[error] ${err.message}`);
       if (this.child === proc) {
         this.child = null;
@@ -304,7 +325,9 @@ export class ConcordManager {
     proc.on('exit', (code, signal) => {
       this.lastExitCode = code;
       const runDurationMs = this.startedAt ? Date.now() - this.startedAt.getTime() : 0;
-      this.pushOutput(`[concord-web] Concord exited (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
+      const exitMsg = `[concord-webui] Concord exited (code=${code ?? 'null'}, signal=${signal ?? 'none'})`;
+      console.warn(exitMsg);
+      this.pushOutput(exitMsg);
       if (this.child === proc) {
         this.child = null;
         this.startedAt = null;
@@ -317,7 +340,9 @@ export class ConcordManager {
         this.consecutiveFailures += 1;
         if (this.consecutiveFailures <= 5) {
           const delayMs = Math.min(30_000, this.consecutiveFailures * 3000);
-          this.pushOutput(`[concord-web] Scheduling auto-restart in ${delayMs / 1000}s (attempt ${this.consecutiveFailures}/5)...`);
+          const retryMsg = `[concord-webui] Scheduling auto-restart in ${delayMs / 1000}s (attempt ${this.consecutiveFailures}/5)...`;
+          console.warn(retryMsg);
+          this.pushOutput(retryMsg);
           this.restartTimer = setTimeout(() => {
             this.restartTimer = null;
             if (!this.stopping && !this.isRunning()) {
@@ -346,7 +371,8 @@ export class ConcordManager {
     }
 
     const proc = this.child;
-    this.pushOutput('[concord-web] Stopping Concord process...');
+    console.log('[concord-webui] Stopping Concord process...');
+    this.pushOutput('[concord-webui] Stopping Concord process...');
 
     await new Promise<void>((resolve) => {
       let settled = false;

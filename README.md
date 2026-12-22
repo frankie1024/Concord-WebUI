@@ -1,4 +1,4 @@
-# Concord Web
+# Concord WebUI
 
 基于 FlClash 新一代 Rust 内核 **[Concord](https://github.com/concord-net/concord)** 构建的一体化 Docker 代理容器与 Web 面板，界面参考新版 Rust FlClash 的 **Material You** 设计语言。
 
@@ -17,9 +17,9 @@
 
 ```yaml
 services:
-  concord-web:
-    image: ghcr.io/frankie1024/concord-web:latest
-    container_name: concord-web
+  concord-webui:
+    image: ghcr.io/frankie1024/concord-webui:latest
+    container_name: concord-webui
     restart: unless-stopped
     network_mode: host  # 直接使用宿主机网络，原生支持 IPv6
     environment:
@@ -30,6 +30,7 @@ services:
       # - WEB_AUTH_TOKEN=your-web-access-token
     volumes:
       - ./data:/data
+      - ./config:/data/concord
     # 如需开启 TUN 模式，取消下面注释：
     # cap_add:
     #   - NET_ADMIN
