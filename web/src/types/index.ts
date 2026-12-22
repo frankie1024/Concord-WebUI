@@ -99,6 +99,15 @@ export interface ConnectionSettings {
   webAuthToken: string;
 }
 
+export interface EnvironmentCapabilities {
+  inDocker: boolean;
+  hasTunDevice: boolean;
+  hasNetAdmin: boolean;
+  tunAvailable: boolean;
+  managedController: string;
+  hasEnvSecret: boolean;
+}
+
 export interface CoreStatus {
   managed: boolean;
   binaryAvailable: boolean;
@@ -124,6 +133,8 @@ export interface CoreStatus {
   lanIp?: string | null;
   serverMemoryBytes?: number;
   authRequired?: boolean;
+  appVersion?: string;
+  capabilities?: EnvironmentCapabilities;
 }
 
 export interface ConcordVersion {

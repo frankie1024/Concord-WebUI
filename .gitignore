@@ -4,6 +4,7 @@ web/dist/
 data/
 config/
 *.log
+*.tsbuildinfo
 .DS_Store
 Thumbs.db
 .env

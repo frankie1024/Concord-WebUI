@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../store/appStore';
 import type { DnsQueryResponse } from '../types';
+import { copyToClipboard } from '../utils/browser';
 
 const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'HTTPS', 'TXT', 'MX', 'NS'] as const;
 
@@ -102,11 +103,11 @@ export const DnsQueryPage: React.FC = () => {
   };
 
   const handleCopy = async (value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyToClipboard(value);
+    if (ok) {
       setCopiedValue(value);
       setTimeout(() => setCopiedValue((prev) => (prev === value ? null : prev)), 1500);
-    } catch {
+    } else {
       pushToast('复制失败', 'error');
     }
   };

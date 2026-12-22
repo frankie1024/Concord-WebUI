@@ -98,7 +98,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'ipv6Toggle',
     title: 'IPv6 双栈开关',
-    desc: '一键开启或关闭 Concord 原生 IPv6 解析与转发',
+    desc: '临时切换 Concord 运行态 IPv6 解析与转发（永久生效请改 YAML）',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Network,
@@ -106,15 +106,15 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   {
     id: 'tunToggle',
     title: '虚拟网卡 (TUN)',
-    desc: '一键切换 Concord 原生 Rust TUN 透明接管',
+    desc: '切换 Concord 原生 Rust TUN（仅在容器已挂载 /dev/net/tun 且具备 NET_ADMIN 时可用）',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Shield,
   },
   {
     id: 'lanIp',
-    title: '内网 IP 与局域网代理',
-    desc: '展示宿主机局域网 IPv4、一键复制与局域网共享开关',
+    title: '内网代理地址',
+    desc: '展示宿主机局域网 IPv4、混合代理地址一键复制与 allow-lan 状态',
     spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
     sizeLabel: '小卡',
     icon: Wifi,
@@ -203,7 +203,6 @@ const DEFAULT_LAYOUT: DashboardWidgetId[] = [
   'downloadSpeed',
   'outboundMode',
   'ipv6Toggle',
-  'tunToggle',
   'lanIp',
   'activeProfile',
   'serviceStatus',
@@ -314,13 +313,17 @@ export const DashboardPage: React.FC = () => {
     persistLayout(cards.filter((c) => c !== id));
   };
 
-  const moveCard = (id: DashboardWidgetId, delta: -1 | 1) => {
-    const idx = cards.indexOf(id);
-    const target = idx + delta;
-    if (idx === -1 || target < 0 || target >= cards.length) return;
+  const moveCard = (id: DashboardWidgetId, delta: -1 | 1, visibleList: DashboardWidgetId[]) => {
+    const visIdx = visibleList.indexOf(id);
+    const targetVisIdx = visIdx + delta;
+    if (visIdx === -1 || targetVisIdx < 0 || targetVisIdx >= visibleList.length) return;
+    const targetId = visibleList[targetVisIdx];
+    const fromIdx = cards.indexOf(id);
+    const toIdx = cards.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
     const next = [...cards];
-    const [item] = next.splice(idx, 1);
-    next.splice(target, 0, item);
+    const [item] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, item);
     persistLayout(next);
   };
 
@@ -457,7 +460,12 @@ export const DashboardPage: React.FC = () => {
       } else {
         await updateConcordConfig({ [key]: nextVal });
       }
-      pushToast('运行时配置已更新', 'success');
+      pushToast(
+        connSettings.mode === 'managed'
+          ? '已临时生效（重启后按 YAML 恢复，永久修改请编辑配置扩展）'
+          : '运行时配置已更新',
+        'success'
+      );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '更新配置失败', 'error');
     }
@@ -498,17 +506,25 @@ export const DashboardPage: React.FC = () => {
   const activeMode = (concordConfig?.mode || 'rule').toLowerCase();
   const isRunning =
     connSettings.mode === 'managed' ? Boolean(coreStatus?.running) : concordConnected;
+  const tunAvailable =
+    connSettings.mode === 'remote' ? true : Boolean(coreStatus?.capabilities?.tunAvailable);
 
-  // Respect feature toggles cleanly when not in edit mode
+  const availableCatalog = useMemo(
+    () => WIDGET_CATALOG.filter((item) => item.id !== 'tunToggle' || tunAvailable),
+    [tunAvailable]
+  );
+
+  // Respect Docker capabilities & feature toggles cleanly
   const visibleCards = useMemo(() => {
-    if (editMode) return cards;
     return cards.filter((id) => {
+      if (id === 'tunToggle' && !tunAvailable) return false;
+      if (editMode) return true;
       if (id === 'trafficAnalytics' && !features.trafficStats) return false;
       if (id === 'serviceStatus' && !features.ipCheck) return false;
       if (id === 'coreConsole' && !features.showCoreConsole) return false;
       return true;
     });
-  }, [cards, editMode, features.ipCheck, features.showCoreConsole, features.trafficStats]);
+  }, [cards, editMode, features.ipCheck, features.showCoreConsole, features.trafficStats, tunAvailable]);
 
   const renderWidgetBody = (id: DashboardWidgetId) => {
     switch (id) {
@@ -826,38 +842,73 @@ export const DashboardPage: React.FC = () => {
 
       case 'lanIp': {
         const lanIp = coreStatus?.lanIp || window.location.hostname;
+        const mixedPort = concordConfig?.['mixed-port'] || 7890;
+        const proxyAddr = `${lanIp}:${mixedPort}`;
         const allowLan = Boolean(concordConfig?.['allow-lan']);
         return (
           <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-3">
             <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <Wifi className="w-3.5 h-3.5" />
-                内网 IP
+                内网代理地址
               </span>
               <button
-                onClick={() => void handleCopyText(lanIp, '内网 IP')}
+                onClick={() => void handleCopyText(`http://${proxyAddr}`, '代理地址')}
                 className="p-1 rounded-lg hover:bg-[var(--md-surface-low)] text-[var(--md-text-muted)] cursor-pointer"
-                title="复制内网 IP"
+                title={`复制 http://${proxyAddr}`}
               >
                 <Copy className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="text-lg font-bold font-mono tracking-tight truncate">{lanIp}</div>
-
-            <button
-              onClick={() => void handleToggle('allow-lan', !allowLan)}
-              disabled={!concordConnected}
-              className="w-full rounded-2xl bg-[var(--md-surface-low)] px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer disabled:opacity-50"
-            >
-              <div className="text-left">
-                <div className="text-xs font-semibold leading-tight">局域网代理</div>
-                <div className="text-[11px] text-[var(--md-text-muted)] mt-0.5">
-                  {allowLan ? '已开启' : '已关闭'}
-                </div>
+            <div>
+              <div className="text-lg font-bold font-mono tracking-tight truncate">{proxyAddr}</div>
+              <div className="text-[11px] text-[var(--md-text-muted)] mt-0.5">
+                HTTP / SOCKS5 混合端口
               </div>
-              <PillSwitch checked={allowLan} disabled={!concordConnected} />
-            </button>
+            </div>
+
+            {connSettings.mode === 'managed' ? (
+              <div className="w-full rounded-2xl bg-[var(--md-surface-low)] px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold leading-tight flex items-center gap-1.5">
+                    <span>局域网共享</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                        allowLan
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {allowLan ? '已开启' : '未开启'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[var(--md-text-muted)] mt-0.5">
+                    端口与监听需在 YAML 修改
+                  </div>
+                </div>
+                <button
+                  onClick={() => setPage('settings')}
+                  className="text-[11px] font-semibold text-[var(--md-primary)] hover:underline shrink-0 cursor-pointer"
+                >
+                  查看说明
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => void handleToggle('allow-lan', !allowLan)}
+                disabled={!concordConnected}
+                className="w-full rounded-2xl bg-[var(--md-surface-low)] px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <div className="text-left">
+                  <div className="text-xs font-semibold leading-tight">局域网代理</div>
+                  <div className="text-[11px] text-[var(--md-text-muted)] mt-0.5">
+                    {allowLan ? '已开启' : '已关闭'}
+                  </div>
+                </div>
+                <PillSwitch checked={allowLan} disabled={!concordConnected} />
+              </button>
+            )}
           </div>
         );
       }
@@ -1052,8 +1103,9 @@ export const DashboardPage: React.FC = () => {
       }
 
       case 'liveConnections': {
+        const activeMiniTab = features.closedConnections ? connMiniTab : 'live';
         const list =
-          connMiniTab === 'live' ? liveConnections.slice(0, 6) : closedConnections.slice(0, 6);
+          activeMiniTab === 'live' ? liveConnections.slice(0, 6) : closedConnections.slice(0, 6);
         return (
           <div className="fl-group-card h-full p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1062,7 +1114,7 @@ export const DashboardPage: React.FC = () => {
                   onClick={() => setConnMiniTab('live')}
                   className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
                   style={
-                    connMiniTab === 'live'
+                    activeMiniTab === 'live'
                       ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
                       : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
                   }
@@ -1074,7 +1126,7 @@ export const DashboardPage: React.FC = () => {
                     onClick={() => setConnMiniTab('closed')}
                     className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-all tabular-nums"
                     style={
-                      connMiniTab === 'closed'
+                      activeMiniTab === 'closed'
                         ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
                         : { backgroundColor: 'var(--md-surface-low)', color: 'var(--md-text-muted)' }
                     }
@@ -1113,8 +1165,9 @@ export const DashboardPage: React.FC = () => {
                         ? `${c.metadata.host}:${c.metadata.destinationPort}`
                         : `${c.metadata.destinationIP}:${c.metadata.destinationPort}`;
                       const exit = c.chains?.[0] || 'DIRECT';
+                      const rowKey = `${c.id}-${'closedAt' in c ? c.closedAt : 'live'}`;
                       return (
-                        <tr key={c.id} className="hover:bg-[var(--md-surface-low)]/70">
+                        <tr key={rowKey} className="hover:bg-[var(--md-surface-low)]/70">
                           <td className="py-2 pr-2 font-mono truncate max-w-[200px]" title={target}>
                             {target}
                           </td>
@@ -1356,7 +1409,7 @@ export const DashboardPage: React.FC = () => {
                   <div className="absolute -top-2.5 right-3 z-20 flex items-center gap-1 bg-[var(--md-surface)] border border-[var(--md-outline-variant)] rounded-full px-1.5 py-0.5 shadow-md">
                     <GripVertical className="w-3 h-3 text-[var(--md-text-muted)]" />
                     <button
-                      onClick={() => moveCard(id, -1)}
+                      onClick={() => moveCard(id, -1, visibleCards)}
                       disabled={idx === 0}
                       className="p-1 rounded-full hover:bg-[var(--md-surface-high)] disabled:opacity-30 cursor-pointer"
                       title="向前移动"
@@ -1364,7 +1417,7 @@ export const DashboardPage: React.FC = () => {
                       <ArrowLeft className="w-3 h-3" />
                     </button>
                     <button
-                      onClick={() => moveCard(id, 1)}
+                      onClick={() => moveCard(id, 1, visibleCards)}
                       disabled={idx === visibleCards.length - 1}
                       className="p-1 rounded-full hover:bg-[var(--md-surface-high)] disabled:opacity-30 cursor-pointer"
                       title="向后移动"
@@ -1416,7 +1469,7 @@ export const DashboardPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 overflow-y-auto pr-1">
-              {WIDGET_CATALOG.map((item) => {
+              {availableCatalog.map((item) => {
                 const Icon = item.icon;
                 const active = cards.includes(item.id);
                 return (
@@ -1444,7 +1497,7 @@ export const DashboardPage: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-semibold truncate">{item.title}</span>
-                          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-black/5 dark:bg-white/10 shrink-0">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/5 dark:bg-white/10 shrink-0">
                             {item.sizeLabel}
                           </span>
                         </div>
@@ -1466,6 +1519,23 @@ export const DashboardPage: React.FC = () => {
                 );
               })}
             </div>
+
+            {connSettings.mode === 'managed' && !tunAvailable && (
+              <div className="rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] px-3.5 py-2.5 text-[11px] text-[var(--md-text-muted)] flex items-center justify-between gap-2 flex-wrap">
+                <span>
+                  当前容器未挂载 <code className="font-mono">/dev/net/tun</code> 或缺少 <code className="font-mono">NET_ADMIN</code>，已自动隐藏虚拟网卡 (TUN) 开关。
+                </span>
+                <button
+                  onClick={() => {
+                    setShowPicker(false);
+                    setPage('settings');
+                  }}
+                  className="text-[var(--md-primary)] font-semibold hover:underline cursor-pointer shrink-0"
+                >
+                  查看 YAML 配置指引
+                </button>
+              </div>
+            )}
 
             <div className="flex items-center justify-between pt-2 border-t border-[var(--md-outline-variant)]">
               <button

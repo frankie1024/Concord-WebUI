@@ -8,4 +8,5 @@ config
 .git
 .github
 *.log
+*.tsbuildinfo
 .DS_Store

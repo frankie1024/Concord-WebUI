@@ -1,12 +1,22 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import type { Request, Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ConcordManager } from './concord.js';
 
+export function safeTokenEquals(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function createConcordHttpProxy(concord: ConcordManager) {
   return async (req: Request, res: Response): Promise<void> => {
     const upstreamPath = req.originalUrl.replace(/^\/api\/concord/, '') || '/';
     const targetUrl = new URL(upstreamPath, concord.getUpstreamBaseUrl());
+    targetUrl.searchParams.delete('web_token');
 
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers)) {
@@ -49,6 +59,12 @@ export function createConcordHttpProxy(concord: ConcordManager) {
       }
     });
 
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        proxyReq.destroy();
+      }
+    });
+
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (req.body !== undefined && req.headers['content-type']?.includes('application/json')) {
         const serialized = JSON.stringify(req.body);
@@ -82,10 +98,10 @@ export function attachConcordWsProxy(
 
     if (webAuthToken) {
       const parsed = new URL(rawUrl, 'http://localhost');
-      const tokenParam = parsed.searchParams.get('web_token');
+      const tokenParam = parsed.searchParams.get('web_token') || '';
       const authHeader = request.headers.authorization;
       const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-      if (tokenParam !== webAuthToken && bearer !== webAuthToken) {
+      if (!safeTokenEquals(tokenParam, webAuthToken) && !safeTokenEquals(bearer, webAuthToken)) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
         return;
@@ -117,7 +133,10 @@ export function attachConcordWsProxy(
 
       const cleanup = () => {
         if (clientWs.readyState === WebSocket.OPEN) clientWs.close();
+        else if (clientWs.readyState === WebSocket.CONNECTING) clientWs.terminate();
+
         if (upstreamWs.readyState === WebSocket.OPEN) upstreamWs.close();
+        else if (upstreamWs.readyState === WebSocket.CONNECTING) upstreamWs.terminate();
       };
 
       upstreamWs.on('close', cleanup);

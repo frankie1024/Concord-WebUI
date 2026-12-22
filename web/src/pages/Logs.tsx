@@ -11,6 +11,8 @@ export const LogsPage: React.FC = () => {
   const [levelFilter, setLevelFilter] = useState<(typeof LEVELS)[number]>('all');
   const [search, setSearch] = useState('');
   const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
   const nextId = useRef(1);
 
   useEffect(() => {
@@ -18,7 +20,7 @@ export const LogsPage: React.FC = () => {
     let closed = false;
     const ws = new WebSocket(api.buildConcordWsUrl('/logs?level=debug'));
     ws.onmessage = (evt) => {
-      if (closed || paused) return;
+      if (closed || pausedRef.current) return;
       try {
         const data = JSON.parse(String(evt.data)) as { type?: string; payload?: string };
         const entry: LogEntry = {
@@ -40,7 +42,7 @@ export const LogsPage: React.FC = () => {
         // ignore
       }
     };
-  }, [api, concordConnected, paused]);
+  }, [api, concordConnected]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

@@ -2,13 +2,27 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { loadConfig } from './config.js';
 import { ConcordManager } from './concord.js';
 import { ProfileStore } from './profiles.js';
-import { attachConcordWsProxy, createConcordHttpProxy } from './proxy.js';
+import { attachConcordWsProxy, createConcordHttpProxy, safeTokenEquals } from './proxy.js';
 import { SettingsStore } from './settings.js';
 import { runNetCheck } from './tools.js';
+
+function loadAppVersion(): string {
+  try {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(dir, '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
+    return pkg.version || '0.1.2';
+  } catch {
+    return '0.1.2';
+  }
+}
+
+const APP_VERSION = loadAppVersion();
 
 async function main() {
   const cfg = loadConfig();
@@ -29,7 +43,7 @@ async function main() {
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'concord-webui' });
+    res.json({ ok: true, service: 'concord-webui', version: APP_VERSION });
   });
 
   // Optional auth guard for all /api/* routes when WEB_AUTH_TOKEN is configured
@@ -41,7 +55,7 @@ async function main() {
     const authHeader = req.headers.authorization;
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
     const queryToken = typeof req.query.web_token === 'string' ? req.query.web_token : '';
-    if (token === cfg.webAuthToken || queryToken === cfg.webAuthToken) {
+    if (safeTokenEquals(token, cfg.webAuthToken) || safeTokenEquals(queryToken, cfg.webAuthToken)) {
       next();
       return;
     }
@@ -67,6 +81,32 @@ async function main() {
     );
   };
 
+  const detectEnvironmentCapabilities = () => {
+    const inDocker = fs.existsSync('/.dockerenv');
+    const hasTunDevice = process.platform === 'linux' && fs.existsSync('/dev/net/tun');
+    let hasNetAdmin = false;
+    if (process.platform === 'linux') {
+      try {
+        const statusText = fs.readFileSync('/proc/self/status', 'utf-8');
+        const match = statusText.match(/^CapEff:\s*([0-9a-fA-F]+)/m);
+        if (match?.[1]) {
+          const capEff = BigInt(`0x${match[1]}`);
+          hasNetAdmin = (capEff & (1n << 12n)) !== 0n; // CAP_NET_ADMIN = bit 12
+        }
+      } catch {
+        // ignore if /proc is unavailable
+      }
+    }
+    return {
+      inDocker,
+      hasTunDevice,
+      hasNetAdmin,
+      tunAvailable: hasTunDevice && hasNetAdmin,
+      managedController: cfg.concordController,
+      hasEnvSecret: Boolean(cfg.concordSecret),
+    };
+  };
+
   app.get('/api/system/status', (_req, res) => {
     const activeProfile = profiles.getActive();
     res.json({
@@ -80,6 +120,8 @@ async function main() {
       lanIp: detectLanIp(),
       serverMemoryBytes: process.memoryUsage().rss,
       authRequired: Boolean(cfg.webAuthToken),
+      appVersion: APP_VERSION,
+      capabilities: detectEnvironmentCapabilities(),
     });
   });
 

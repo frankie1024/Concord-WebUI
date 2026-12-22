@@ -48,7 +48,7 @@ function httpGetViaProxy(proxyPort: number, targetUrl: string, timeoutMs = 6000)
         path: targetUrl,
         headers: {
           Host: parsed.host,
-          'User-Agent': 'Concord-WebUI/1.0',
+          'User-Agent': 'Concord-WebUI/0.1.2',
           Accept: 'application/json',
         },
         timeout: timeoutMs,
@@ -56,6 +56,7 @@ function httpGetViaProxy(proxyPort: number, targetUrl: string, timeoutMs = 6000)
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('error', reject);
         res.on('end', () => {
           if ((res.statusCode || 500) >= 400) {
             reject(new Error(`HTTP ${res.statusCode}`));

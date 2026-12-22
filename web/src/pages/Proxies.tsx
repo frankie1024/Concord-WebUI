@@ -455,7 +455,7 @@ export const ProxiesPage: React.FC = () => {
                         {formatProxyTypeLabel(detail?.type)}
                       </span>
                       {features.showNodeDetails && detail?.udp && (
-                        <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--md-surface)] text-[var(--md-primary)] shrink-0">
+                        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--md-surface)] text-[var(--md-primary)] shrink-0">
                           UDP
                         </span>
                       )}

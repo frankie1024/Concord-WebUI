@@ -180,8 +180,10 @@ export function applyProfileOverride(
 
   // 3. Optional JS Script Override: function main(config, profileName) { return config; }
   if (normalized.scriptEnabled && normalized.script && normalized.script.trim()) {
-    const clonedConfig = JSON.parse(JSON.stringify(config)) as Record<string, unknown>;
+    const configJson = JSON.stringify(config);
     const sandbox = {
+      __configJson__: configJson,
+      __profileName__: profileName,
       console: {
         log: () => {},
         warn: () => {},
@@ -192,24 +194,39 @@ export function applyProfileOverride(
       codeGeneration: { strings: false, wasm: false },
     });
 
-    const wrapped = `(function(__config__, __profileName__) {
+    const wrapped = `(function() {
       "use strict";
       ${normalized.script}
       if (typeof main !== 'function') {
         throw new Error('JS 覆写脚本必须定义 function main(config, profileName) 函数');
       }
-      return main(__config__, __profileName__);
-    })`;
+      const __input__ = JSON.parse(__configJson__);
+      const __output__ = main(__input__, __profileName__);
+      if (!__output__ || typeof __output__ !== 'object' || Array.isArray(__output__)) {
+        throw new Error('JS 覆写脚本 main() 必须返回一个配置对象');
+      }
+      return JSON.stringify(__output__);
+    })()`;
+
+    let resultJson: unknown;
+    try {
+      resultJson = vm.runInContext(wrapped, context, {
+        filename: 'profile-override.js',
+        timeout: 1500,
+      });
+    } catch (err) {
+      throw new Error(`JS 覆写脚本执行失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (typeof resultJson !== 'string') {
+      throw new Error('JS 覆写脚本 main() 必须返回一个可序列化的配置对象');
+    }
 
     let result: unknown;
     try {
-      const fn = vm.runInContext(wrapped, context, {
-        filename: 'profile-override.js',
-        timeout: 1500,
-      }) as (cfg: Record<string, unknown>, name: string) => unknown;
-      result = fn(clonedConfig, profileName);
+      result = JSON.parse(resultJson);
     } catch (err) {
-      throw new Error(`JS 覆写脚本执行失败: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`JS 覆写脚本返回值解析失败: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     if (!isPlainObject(result)) {

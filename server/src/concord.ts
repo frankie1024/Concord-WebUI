@@ -115,9 +115,13 @@ export class ConcordManager {
       const loaded = yaml.load(fs.readFileSync(this.configFilePath, 'utf-8'));
       if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
         const obj = loaded as Record<string, unknown>;
-        const candidate = Number(obj['mixed-port'] ?? obj['port']);
-        if (Number.isFinite(candidate) && candidate > 0) {
-          return candidate;
+        const mixedPort = Number(obj['mixed-port']);
+        if (Number.isFinite(mixedPort) && mixedPort > 0) {
+          return mixedPort;
+        }
+        const httpPort = Number(obj['port']);
+        if (Number.isFinite(httpPort) && httpPort > 0) {
+          return httpPort;
         }
       }
     } catch {
@@ -156,14 +160,14 @@ export class ConcordManager {
 
   ensureConfigFileExists(): void {
     if (!fs.existsSync(this.configFilePath)) {
-      const effective = this.prepareEffectiveConfig(DEFAULT_STARTER_CONFIG);
+      const effective = this.prepareEffectiveConfig(DEFAULT_STARTER_CONFIG, true);
       fs.writeFileSync(this.configFilePath, effective, 'utf-8');
     } else {
       this.syncRuntimeControllerFromDisk();
     }
   }
 
-  prepareEffectiveConfig(rawYaml: string): string {
+  prepareEffectiveConfig(rawYaml: string, applyRuntimeState = false): string {
     let parsed: Record<string, unknown> = {};
     try {
       const loaded = yaml.load(rawYaml);
@@ -177,15 +181,20 @@ export class ConcordManager {
 
     const desiredController = this.cfg.concordController || '0.0.0.0:9090';
     parsed['external-controller'] = desiredController;
-    this.parseControllerSpec(desiredController);
 
     if (this.cfg.concordSecret) {
       parsed['secret'] = this.cfg.concordSecret;
-      this.activeSecret = this.cfg.concordSecret;
-    } else if (typeof parsed['secret'] === 'string') {
-      this.activeSecret = parsed['secret'];
-    } else {
-      this.activeSecret = '';
+    }
+
+    if (applyRuntimeState) {
+      this.parseControllerSpec(desiredController);
+      if (this.cfg.concordSecret) {
+        this.activeSecret = this.cfg.concordSecret;
+      } else if (typeof parsed['secret'] === 'string') {
+        this.activeSecret = parsed['secret'];
+      } else {
+        this.activeSecret = '';
+      }
     }
 
     return yaml.dump(parsed, {
@@ -196,7 +205,7 @@ export class ConcordManager {
   }
 
   writeActiveConfig(rawYaml: string): void {
-    const effective = this.prepareEffectiveConfig(rawYaml);
+    const effective = this.prepareEffectiveConfig(rawYaml, true);
     fs.mkdirSync(this.cfg.concordHome, { recursive: true });
     fs.writeFileSync(this.configFilePath, effective, 'utf-8');
   }
@@ -263,9 +272,12 @@ export class ConcordManager {
     }
   }
 
-  async start(): Promise<CoreStatus> {
+  async start(isAutoRestart = false): Promise<CoreStatus> {
     if (this.isRunning()) {
       return this.getStatus();
+    }
+    if (!isAutoRestart) {
+      this.consecutiveFailures = 0;
     }
     if (!this.binaryAvailable) {
       this.binaryAvailable = await this.detectBinary();
@@ -363,7 +375,7 @@ export class ConcordManager {
           this.restartTimer = setTimeout(() => {
             this.restartTimer = null;
             if (!this.stopping && !this.isRunning()) {
-              void this.start();
+              void this.start(true);
             }
           }, delayMs);
         }
@@ -371,14 +383,12 @@ export class ConcordManager {
     });
 
     await this.waitBrieflyForReady(1500);
-    if (this.isRunning()) {
-      this.consecutiveFailures = 0;
-    }
     return this.getStatus();
   }
 
   async stop(): Promise<CoreStatus> {
     this.stopping = true;
+    this.consecutiveFailures = 0;
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;

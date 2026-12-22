@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  ChevronRight,
+  Container,
+  Copy,
   ExternalLink,
+  FileCode2,
   Gauge,
   Info,
   Link2,
@@ -12,6 +16,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_FEATURES, useApp } from '../store/appStore';
 import type { ConnectionMode, FeatureFlags, SeedColor, ThemeMode } from '../types';
+import { copyToClipboard } from '../utils/browser';
 import { formatRelativeTime } from '../utils/format';
 
 const SEED_OPTIONS: { id: SeedColor; label: string; swatch: string }[] = [
@@ -88,6 +93,72 @@ const UPDATE_INTERVAL_OPTIONS = [
   { hours: 168, label: '每 7 天' },
 ];
 
+interface DockerYamlTip {
+  id: string;
+  title: string;
+  summary: string;
+  snippetLabel: string;
+  snippet: string;
+}
+
+const DOCKER_YAML_TIPS: DockerYamlTip[] = [
+  {
+    id: 'ports',
+    title: '代理端口与局域网监听 (mixed-port / allow-lan)',
+    summary:
+      'Docker 中通过 WebUI 临时改端口既无法持久化，也容易与容器端口映射脱节或误关局域网监听导致断连。建议写入「配置 → 扩展 → YAML 覆写」持久化生效。',
+    snippetLabel: 'config.yaml / 扩展 YAML 覆写',
+    snippet: `mixed-port: 7890
+allow-lan: true
+bind-address: "*"
+ipv6: true`,
+  },
+  {
+    id: 'tun',
+    title: '虚拟网卡 TUN 模式 (tun)',
+    summary:
+      'Docker 容器默认缺少 NET_ADMIN 权限和 /dev/net/tun 设备。请先在 docker-compose.yml 放开权限并重建容器，再在 YAML 中启用 tun（Concord 内置 Rust 栈，无需设置 stack）。',
+    snippetLabel: 'docker-compose.yml + config.yaml',
+    snippet: `# 1) docker-compose.yml
+cap_add:
+  - NET_ADMIN
+devices:
+  - /dev/net/tun:/dev/net/tun
+
+# 2) config.yaml / 扩展 YAML 覆写
+tun:
+  enable: true
+  auto-route: true
+  auto-detect-interface: true`,
+  },
+  {
+    id: 'dns',
+    title: 'DNS、Fake-IP 与域名嗅探 (dns / sniffer)',
+    summary:
+      'Concord 不支持通过 REST API 热修改 DNS 与 Sniffer 参数，请写入配置 YAML 或「扩展 → YAML 覆写」，同步远程订阅时会自动保留。',
+    snippetLabel: 'config.yaml / 扩展 YAML 覆写',
+    snippet: `dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: fake-ip
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+sniffer:
+  enable: true`,
+  },
+  {
+    id: 'controller',
+    title: '外部控制器地址与密钥 (external-controller / secret)',
+    summary:
+      '托管模式下为防止改错地址导致面板失联，external-controller 与 secret 由容器环境变量统一注入。如需调整，请修改 docker-compose.yml 环境变量后重启容器。',
+    snippetLabel: 'docker-compose.yml',
+    snippet: `environment:
+  - CONCORD_CONTROLLER=0.0.0.0:9090
+  - CONCORD_SECRET=your-secret-here`,
+  },
+];
+
 export const SettingsPage: React.FC = () => {
   const {
     theme,
@@ -109,6 +180,7 @@ export const SettingsPage: React.FC = () => {
     updateConcordConfig,
     refreshCoreState,
     pushToast,
+    setPage,
   } = useApp();
 
   const [modeDraft, setModeDraft] = useState<ConnectionMode>(connSettings.mode);
@@ -116,16 +188,13 @@ export const SettingsPage: React.FC = () => {
   const [remoteSecretDraft, setRemoteSecretDraft] = useState(connSettings.remoteSecret);
   const [webTokenDraft, setWebTokenDraft] = useState(connSettings.webAuthToken);
 
-  const [mixedPort, setMixedPort] = useState(String(concordConfig?.['mixed-port'] || 7890));
   const [logLevel, setLogLevel] = useState(concordConfig?.['log-level'] || 'info');
+  const [activeTipId, setActiveTipId] = useState<string>('ports');
 
   const [latencyUrlDraft, setLatencyUrlDraft] = useState(latencyConfig.url);
   const [latencyTimeoutDraft, setLatencyTimeoutDraft] = useState(String(latencyConfig.timeout));
 
   useEffect(() => {
-    if (concordConfig?.['mixed-port']) {
-      setMixedPort(String(concordConfig['mixed-port']));
-    }
     if (concordConfig?.['log-level']) {
       setLogLevel(concordConfig['log-level']);
     }
@@ -181,13 +250,17 @@ export const SettingsPage: React.FC = () => {
     e.preventDefault();
     try {
       await updateConcordConfig({
-        'mixed-port': Number(mixedPort) || 7890,
         'log-level': logLevel,
       });
-      pushToast('Concord 运行时参数已生效', 'success');
+      pushToast('日志级别已实时生效（重启后按 YAML 恢复）', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '应用失败', 'error');
     }
+  };
+
+  const handleCopyTipSnippet = async (snippet: string, label: string) => {
+    const ok = await copyToClipboard(snippet);
+    pushToast(ok ? `已复制 ${label} 示例` : '复制失败', ok ? 'success' : 'error');
   };
 
   return (
@@ -522,40 +595,39 @@ export const SettingsPage: React.FC = () => {
         </form>
       </section>
 
-      {/* Concord Runtime Parameters */}
+      {/* Concord Runtime Parameters (Only safe live controls for Docker) */}
       <section className="md-card p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Sliders className="w-4 h-4 text-[var(--md-primary)]" />
-          <h2 className="text-base font-semibold">Concord 运行时参数</h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Sliders className="w-4 h-4 text-[var(--md-primary)]" />
+            <h2 className="text-base font-semibold">Concord 运行时调节</h2>
+          </div>
+          {concordConfig?.['mixed-port'] && (
+            <span className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-[var(--md-surface-low)] text-[var(--md-text-muted)]">
+              当前代理端口 :{concordConfig['mixed-port']}
+            </span>
+          )}
         </div>
 
-        <form onSubmit={handleApplyCoreRuntime} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-          <div>
-            <label className="block text-xs text-[var(--md-text-muted)] mb-1">混合端口 (mixed-port)</label>
-            <input
-              type="number"
-              value={mixedPort}
-              onChange={(e) => setMixedPort(e.target.value)}
-              disabled={!concordConnected}
-              className="w-full px-3.5 py-2 rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-sm outline-none disabled:opacity-50"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-[var(--md-text-muted)] mb-1">日志级别 (log-level)</label>
+        <form onSubmit={handleApplyCoreRuntime} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <div className="sm:col-span-8">
+            <label className="block text-xs text-[var(--md-text-muted)] mb-1">
+              实时日志级别 (log-level，仅本次运行生效)
+            </label>
             <select
               value={logLevel}
               onChange={(e) => setLogLevel(e.target.value)}
               disabled={!concordConnected}
               className="w-full px-3.5 py-2 rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-sm outline-none disabled:opacity-50"
             >
-              <option value="debug">debug</option>
-              <option value="info">info</option>
+              <option value="debug">debug（排查问题）</option>
+              <option value="info">info（默认）</option>
               <option value="warning">warning</option>
               <option value="error">error</option>
-              <option value="silent">silent</option>
+              <option value="silent">silent（静默）</option>
             </select>
           </div>
-          <div>
+          <div className="sm:col-span-4">
             <button
               type="submit"
               disabled={!concordConnected}
@@ -568,6 +640,113 @@ export const SettingsPage: React.FC = () => {
         </form>
       </section>
 
+      {/* Docker Environment & YAML Configuration Tips */}
+      <section className="md-card p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div className="flex items-center gap-2">
+              <Container className="w-4 h-4 text-[var(--md-primary)]" />
+              <h2 className="text-base font-semibold">Docker 环境与 YAML 配置提示</h2>
+            </div>
+            <p className="text-xs text-[var(--md-text-muted)] mt-0.5">
+              在容器环境中，端口、TUN 权限、DNS、控制器密钥等底层参数无法在 WebUI 安全持久化，请通过配置 YAML 或环境变量修改
+            </p>
+          </div>
+          {connSettings.mode === 'managed' && (
+            <button
+              type="button"
+              onClick={() => setPage('profiles')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer shrink-0"
+              style={{
+                backgroundColor: 'var(--md-primary-container)',
+                color: 'var(--md-on-primary-container)',
+              }}
+            >
+              <FileCode2 className="w-3.5 h-3.5" />
+              前往配置页修改 YAML
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Detected Runtime Capabilities Badges */}
+        {coreStatus?.capabilities && (
+          <div className="flex flex-wrap gap-2 text-[11px]">
+            <span className="px-2.5 py-1 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
+              运行模式：{coreStatus.capabilities.inDocker ? 'Docker 容器' : '宿主机进程'}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-full border ${
+                coreStatus.capabilities.tunAvailable
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-[var(--md-surface-low)] border-[var(--md-outline-variant)] text-[var(--md-text-muted)]'
+              }`}
+            >
+              TUN 权限：
+              {coreStatus.capabilities.tunAvailable
+                ? '可用（已挂载 /dev/net/tun 且具 NET_ADMIN）'
+                : '未启用（需在 docker-compose.yml 配置）'}
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] font-mono">
+              控制器：{coreStatus.capabilities.managedController}
+            </span>
+          </div>
+        )}
+
+        {/* Topic Pills + Snippet Viewer */}
+        <div className="flex flex-wrap gap-1.5">
+          {DOCKER_YAML_TIPS.map((tip) => {
+            const active = activeTipId === tip.id;
+            return (
+              <button
+                type="button"
+                key={tip.id}
+                onClick={() => setActiveTipId(tip.id)}
+                className="px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer transition-colors"
+                style={
+                  active
+                    ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                    : {
+                        backgroundColor: 'var(--md-surface-low)',
+                        color: 'var(--md-text-muted)',
+                      }
+                }
+              >
+                {tip.title.split(' (')[0]}
+              </button>
+            );
+          })}
+        </div>
+
+        {(() => {
+          const tip = DOCKER_YAML_TIPS.find((t) => t.id === activeTipId) || DOCKER_YAML_TIPS[0];
+          return (
+            <div className="rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] p-4 space-y-3">
+              <div className="space-y-1">
+                <div className="text-sm font-semibold">{tip.title}</div>
+                <p className="text-xs text-[var(--md-text-muted)] leading-relaxed">{tip.summary}</p>
+              </div>
+              <div className="rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)] overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--md-outline-variant)] text-[11px] text-[var(--md-text-muted)]">
+                  <span className="font-mono">{tip.snippetLabel}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyTipSnippet(tip.snippet, tip.title.split(' (')[0])}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full hover:bg-[var(--md-surface-low)] text-[var(--md-primary)] font-medium cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    复制示例
+                  </button>
+                </div>
+                <pre className="p-3 text-xs font-mono overflow-x-auto leading-relaxed">
+                  {tip.snippet}
+                </pre>
+              </div>
+            </div>
+          );
+        })()}
+      </section>
+
       {/* About */}
       <section className="md-card p-5 space-y-2.5 text-xs text-[var(--md-text-muted)]">
         <div className="flex items-center gap-2 text-[var(--md-text)]">
@@ -578,6 +757,7 @@ export const SettingsPage: React.FC = () => {
           基于 FlClash 新一代 Rust 内核 <strong>Concord</strong> 构建的一体化 Docker 代理面板，采用仿 FlClash Material You 设计语言，支持订阅管理、配置校验、节点测速、多维度流量统计、DNS 诊断、出口连通性检测与独立功能模块开关。
         </p>
         <div className="flex flex-wrap gap-4 pt-1">
+          <span>WebUI 版本：v{coreStatus?.appVersion || '0.1.2'}</span>
           <span>内核版本：{concordVersion?.version || coreStatus?.version || '未知'}</span>
           {coreStatus && (
             <span>
@@ -586,6 +766,14 @@ export const SettingsPage: React.FC = () => {
           )}
         </div>
         <div className="flex flex-wrap gap-3 pt-1">
+          <a
+            href="https://github.com/frankie1024/Concord-WebUI"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[var(--md-primary)] hover:underline"
+          >
+            Concord WebUI 项目 <ExternalLink className="w-3 h-3" />
+          </a>
           <a
             href="https://github.com/concord-net/concord"
             target="_blank"

@@ -256,18 +256,22 @@ export class ProfileStore {
       overrideChanged = true;
     }
 
-    // Validate combined effective YAML before writing anything to disk
+    // Validate URL and combined effective YAML before mutating meta or writing anything to disk
+    let cleanedUrl: string | undefined;
+    if (typeof patch.url === 'string') {
+      cleanedUrl = patch.url.trim();
+      if (cleanedUrl && !/^https?:\/\//i.test(cleanedUrl)) {
+        throw new Error('Subscription URL must start with http:// or https://');
+      }
+    }
+
     const effectiveYaml = applyProfileOverride(nextContent, nextOverride, nextName);
 
     meta.name = nextName;
 
-    if (typeof patch.url === 'string') {
-      const cleaned = patch.url.trim();
-      if (cleaned) {
-        if (!/^https?:\/\//i.test(cleaned)) {
-          throw new Error('Subscription URL must start with http:// or https://');
-        }
-        meta.url = cleaned;
+    if (cleanedUrl !== undefined) {
+      if (cleanedUrl) {
+        meta.url = cleanedUrl;
         meta.type = 'url';
       } else {
         delete meta.url;
@@ -328,6 +332,21 @@ export class ProfileStore {
     }
 
     const fetched = await this.fetchSubscription(meta.url);
+
+    // Pre-validate override for active profile before writing to disk so state remains consistent
+    let effectiveActiveYaml: string | null = null;
+    if (meta.active) {
+      try {
+        effectiveActiveYaml = applyProfileOverride(fetched.content, meta.override, meta.name);
+      } catch (err) {
+        console.warn(
+          `[concord-webui] Failed to apply override on refreshed profile "${meta.name}":`,
+          err instanceof Error ? err.message : String(err)
+        );
+        throw err;
+      }
+    }
+
     fs.writeFileSync(this.profileFilePath(id), fetched.content, 'utf-8');
     const stats = this.inspectYamlStats(fetched.content);
 
@@ -342,18 +361,8 @@ export class ProfileStore {
 
     this.saveIndex();
 
-    if (meta.active) {
-      let effective = fetched.content;
-      try {
-        effective = applyProfileOverride(fetched.content, meta.override, meta.name);
-      } catch (err) {
-        console.warn(
-          `[concord-webui] Failed to apply override on refreshed profile "${meta.name}":`,
-          err instanceof Error ? err.message : String(err)
-        );
-        throw err;
-      }
-      this.concord.writeActiveConfig(effective);
+    if (meta.active && effectiveActiveYaml !== null) {
+      this.concord.writeActiveConfig(effectiveActiveYaml);
       if (this.concord.isRunning()) {
         await this.concord.restart();
       }
