@@ -47,7 +47,6 @@ RUN --mount=type=secret,id=github_token \
         -H "X-GitHub-Api-Version: 2022-11-28" \
         "${API_URL}")"; \
     fi; \
-    # Prefer upstream linux-musl .tar.gz (~38% smaller download + low-RSS jemalloc build)
     ASSET_JSON="$(printf '%s' "${RELEASE_JSON}" | jq -ce --arg s1 "${ARCH}-unknown-linux-musl.tar.gz" --arg s2 "${ARCH}-unknown-linux-musl" '([.assets[] | select(.name | endswith($s1))] + [.assets[] | select(.name | endswith($s2))]) | first // empty')"; \
     ASSET_NAME="$(printf '%s' "${ASSET_JSON}" | jq -r '.name')"; \
     BIN_URL="$(printf '%s' "${ASSET_JSON}" | jq -r '.browser_download_url')"; \

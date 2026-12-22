@@ -3,8 +3,8 @@ web/dist/
 web/dist-static/
 backend/bin/
 concord-webui-static.tar.gz
-data/
-config/
+/data/
+/config/
 *.log
 *.tsbuildinfo
 .DS_Store
