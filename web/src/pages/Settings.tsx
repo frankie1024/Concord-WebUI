@@ -18,7 +18,6 @@ import { CoreUpdateCard } from '../components/CoreUpdateCard';
 import { DEFAULT_FEATURES, useApp } from '../store/appStore';
 import type { ConnectionMode, FeatureFlags, SeedColor, ThemeMode } from '../types';
 import { copyToClipboard } from '../utils/browser';
-import { formatRelativeTime } from '../utils/format';
 
 const SEED_OPTIONS: { id: SeedColor; label: string; swatch: string }[] = [
   { id: 'indigo', label: '靛蓝 (FlClash)', swatch: '#3b5bdb' },
@@ -62,21 +61,9 @@ const FEATURE_ITEMS: {
     desc: '在连接页按目标域名或出站节点汇总连接数与上下行流量',
   },
   {
-    key: 'autoUpdateProfiles',
-    title: '订阅定时自动更新',
-    desc: '服务端按周期自动刷新所有远程订阅，并在当前配置更新后重载内核',
-    managedOnly: true,
-  },
-  {
     key: 'showNodeDetails',
     title: '代理节点扩展详情',
     desc: '在代理卡片上显示 UDP 标识和策略组节点数（关闭后视图更简洁）',
-  },
-  {
-    key: 'showCoreConsole',
-    title: '仪表盘内核输出终端',
-    desc: '在仪表盘显示托管模式下 Concord 进程最近的标准输出日志',
-    managedOnly: true,
   },
 ];
 
@@ -84,14 +71,6 @@ const LATENCY_PRESETS = [
   { label: 'Google 204', url: 'https://www.gstatic.com/generate_204' },
   { label: 'Cloudflare', url: 'https://cp.cloudflare.com/generate_204' },
   { label: 'GitHub', url: 'https://github.com/favicon.ico' },
-];
-
-const UPDATE_INTERVAL_OPTIONS = [
-  { hours: 6, label: '每 6 小时' },
-  { hours: 12, label: '每 12 小时' },
-  { hours: 24, label: '每 24 小时' },
-  { hours: 72, label: '每 3 天' },
-  { hours: 168, label: '每 7 天' },
 ];
 
 interface DockerYamlTip {
@@ -172,8 +151,6 @@ export const SettingsPage: React.FC = () => {
     setFeature,
     latencyConfig,
     setLatencyConfig,
-    serverSettings,
-    updateServerSettings,
     concordConfig,
     concordConnected,
     concordVersion,
@@ -214,15 +191,6 @@ export const SettingsPage: React.FC = () => {
       setFeature(k, DEFAULT_FEATURES[k]);
     });
     pushToast('功能开关已恢复默认设置', 'info');
-  };
-
-  const handleIntervalChange = async (hours: number) => {
-    try {
-      await updateServerSettings({ autoUpdateIntervalHours: hours });
-      pushToast(`订阅自动更新周期已设为每 ${hours} 小时`, 'success');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : '更新周期保存失败', 'error');
-    }
   };
 
   const handleSaveLatency = (e: React.FormEvent) => {
@@ -343,31 +311,6 @@ export const SettingsPage: React.FC = () => {
                     <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
                   </button>
                 </div>
-
-                {/* Inline interval control for Auto-Update Profiles */}
-                {item.key === 'autoUpdateProfiles' && enabled && !disabledByMode && (
-                  <div className="pt-2.5 border-t border-[var(--md-outline-variant)]/70 flex items-center justify-between gap-2 flex-wrap text-[11px]">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[var(--md-text-muted)]">更新周期</span>
-                      <select
-                        value={serverSettings?.autoUpdateIntervalHours ?? 24}
-                        onChange={(e) => void handleIntervalChange(Number(e.target.value))}
-                        className="px-2.5 py-1 rounded-full bg-[var(--md-surface)] border border-[var(--md-outline-variant)] text-xs outline-none cursor-pointer"
-                      >
-                        {UPDATE_INTERVAL_OPTIONS.map((opt) => (
-                          <option key={opt.hours} value={opt.hours}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <span className="text-[var(--md-text-muted)]">
-                      {serverSettings?.lastAutoUpdateAt
-                        ? `上次：${formatRelativeTime(serverSettings.lastAutoUpdateAt)}`
-                        : '尚未执行'}
-                    </span>
-                  </div>
-                )}
               </div>
             );
           })}
@@ -761,7 +704,7 @@ export const SettingsPage: React.FC = () => {
           基于 <strong>Concord</strong>（FlClash 的 Rust 内核）构建的 Docker 代理面板，界面采用 Material You 风格，支持订阅管理、扩展覆写、配置校验、节点测速、流量统计、DNS 诊断与出口连通性检测。
         </p>
         <div className="flex flex-wrap gap-4 pt-1">
-          <span>WebUI 版本：v{coreStatus?.appVersion || '0.1.3'}</span>
+          <span>WebUI 版本：{coreStatus?.appVersion ? `v${coreStatus.appVersion}` : '托管连接后显示'}</span>
           <span>内核版本：{concordVersion?.version || coreStatus?.version || '未知'}</span>
           {coreStatus && (
             <span>

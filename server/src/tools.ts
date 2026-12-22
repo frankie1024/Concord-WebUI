@@ -1,5 +1,6 @@
 import http from 'node:http';
 import net from 'node:net';
+import { APP_VERSION } from './config.js';
 import type { ConcordManager } from './concord.js';
 
 export interface ExitIpInfo {
@@ -48,7 +49,7 @@ function httpGetViaProxy(proxyPort: number, targetUrl: string, timeoutMs = 6000)
         path: targetUrl,
         headers: {
           Host: parsed.host,
-          'User-Agent': 'Concord-WebUI/0.1.3',
+          'User-Agent': `Concord-WebUI/${APP_VERSION}`,
           Accept: 'application/json',
         },
         timeout: timeoutMs,

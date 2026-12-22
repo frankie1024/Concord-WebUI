@@ -31,9 +31,15 @@ import {
 import { MiniWaveChart } from '../components/MiniWaveChart';
 import { TrafficStatsCard } from '../components/TrafficStatsCard';
 import { useApp } from '../store/appStore';
-import type { NetCheckResponse, ProxyItem } from '../types';
+import type { ProxyItem } from '../types';
 import { copyToClipboard } from '../utils/browser';
-import { formatBytes, formatRelativeTime, formatSpeed, isProxyGroupType } from '../utils/format';
+import {
+  extractGroupGlyph,
+  formatBytes,
+  formatRelativeTime,
+  formatSpeed,
+  isProxyGroupType,
+} from '../utils/format';
 
 export type DashboardWidgetId =
   | 'heroStatus'
@@ -243,13 +249,6 @@ function formatClockUptime(seconds: number): string {
   return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
-function extractGroupGlyph(name: string): string {
-  const match = name.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}A-Za-z0-9]/u);
-  if (match) return match[0].toUpperCase();
-  const trimmed = name.trim();
-  return trimmed ? Array.from(trimmed)[0] : '#';
-}
-
 const PillSwitch: React.FC<{ checked: boolean; disabled?: boolean }> = ({ checked, disabled }) => (
   <div
     className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
@@ -276,6 +275,9 @@ export const DashboardPage: React.FC = () => {
     connectionsSummary,
     liveConnections,
     closedConnections,
+    netCheck,
+    netCheckLoading: netLoading,
+    runNetCheck,
     refreshCoreState,
     updateConcordConfig,
     pushToast,
@@ -288,9 +290,8 @@ export const DashboardPage: React.FC = () => {
   const [draggedId, setDraggedId] = useState<DashboardWidgetId | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [netCheck, setNetCheck] = useState<NetCheckResponse | null>(null);
-  const [netLoading, setNetLoading] = useState(false);
   const [proxiesMap, setProxiesMap] = useState<Record<string, ProxyItem>>({});
+  const [liveRuleCount, setLiveRuleCount] = useState<number | null>(null);
   const [connMiniTab, setConnMiniTab] = useState<'live' | 'closed'>('live');
   const [refreshingProfile, setRefreshingProfile] = useState(false);
 
@@ -343,19 +344,25 @@ export const DashboardPage: React.FC = () => {
     pushToast('已恢复默认仪表盘布局', 'info');
   };
 
-  // Load proxies snapshot for Profile stats & Proxy Groups preview card
+  // Load proxies & rules snapshot for Profile stats & Proxy Groups preview card
   useEffect(() => {
     if (!concordConnected) {
       setProxiesMap({});
+      setLiveRuleCount(null);
       return;
     }
     let cancelled = false;
     const load = async () => {
-      try {
-        const res = await api.getProxies();
-        if (!cancelled) setProxiesMap(res.proxies || {});
-      } catch {
-        // ignore
+      const [proxiesRes, rulesRes] = await Promise.allSettled([
+        api.getProxies(),
+        api.getRules(),
+      ]);
+      if (cancelled) return;
+      if (proxiesRes.status === 'fulfilled') {
+        setProxiesMap(proxiesRes.value.proxies || {});
+      }
+      if (rulesRes.status === 'fulfilled') {
+        setLiveRuleCount((rulesRes.value.rules || []).length);
       }
     };
     void load();
@@ -367,27 +374,14 @@ export const DashboardPage: React.FC = () => {
   }, [api, concordConnected]);
 
   const handleNetProbe = useCallback(async () => {
-    if (connSettings.mode === 'remote') {
-      pushToast('网络探测仅在内置托管模式下可用', 'info');
-      return;
-    }
-    setNetLoading(true);
-    try {
-      const res = await api.runNetCheck();
-      setNetCheck(res);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : '网络检测失败', 'error');
-    } finally {
-      setNetLoading(false);
-    }
-  }, [api, connSettings.mode, pushToast]);
+    await runNetCheck();
+  }, [runNetCheck]);
 
-  // Auto-run a lightweight netcheck once on mount when ipCheck feature is enabled
+  // Auto-run a lightweight netcheck once per session when ipCheck feature is enabled (cached in AppStore)
   useEffect(() => {
     if (!features.ipCheck || connSettings.mode !== 'managed' || netCheck) return;
-    void handleNetProbe();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [features.ipCheck, connSettings.mode]);
+    void runNetCheck({ silent: true });
+  }, [features.ipCheck, connSettings.mode, netCheck, runNetCheck]);
 
   const proxyGroupsList = useMemo(() => {
     const all = Object.values(proxiesMap);
@@ -510,21 +504,37 @@ export const DashboardPage: React.FC = () => {
     connSettings.mode === 'remote' ? true : Boolean(coreStatus?.capabilities?.tunAvailable);
 
   const availableCatalog = useMemo(
-    () => WIDGET_CATALOG.filter((item) => item.id !== 'tunToggle' || tunAvailable),
-    [tunAvailable]
+    () =>
+      WIDGET_CATALOG.filter((item) => {
+        if (item.id === 'tunToggle' && !tunAvailable) return false;
+        if (item.id === 'coreConsole' && connSettings.mode === 'remote') return false;
+        return true;
+      }),
+    [tunAvailable, connSettings.mode]
   );
 
-  // Respect Docker capabilities & feature toggles cleanly
+  const getWidgetDisabledReason = useCallback(
+    (id: DashboardWidgetId): string | null => {
+      if (id === 'trafficAnalytics' && !features.trafficStats) {
+        return '设置中已关闭「多维度流量统计」';
+      }
+      if (id === 'serviceStatus' && !features.ipCheck) {
+        return '设置中已关闭「出口 IP 与多站点连通性检测」';
+      }
+      return null;
+    },
+    [features.ipCheck, features.trafficStats]
+  );
+
+  // Respect Docker capabilities & feature toggles consistently in both view and edit modes
   const visibleCards = useMemo(() => {
     return cards.filter((id) => {
       if (id === 'tunToggle' && !tunAvailable) return false;
-      if (editMode) return true;
-      if (id === 'trafficAnalytics' && !features.trafficStats) return false;
-      if (id === 'serviceStatus' && !features.ipCheck) return false;
-      if (id === 'coreConsole' && !features.showCoreConsole) return false;
+      if (id === 'coreConsole' && connSettings.mode === 'remote') return false;
+      if (getWidgetDisabledReason(id)) return false;
       return true;
     });
-  }, [cards, editMode, features.ipCheck, features.showCoreConsole, features.trafficStats, tunAvailable]);
+  }, [cards, connSettings.mode, getWidgetDisabledReason, tunAvailable]);
 
   const renderWidgetBody = (id: DashboardWidgetId) => {
     switch (id) {
@@ -970,7 +980,7 @@ export const DashboardPage: React.FC = () => {
               </div>
               <div>
                 <div className="text-base font-bold tabular-nums">
-                  {coreStatus?.activeProfileRuleCount || 0}
+                  {liveRuleCount ?? coreStatus?.activeProfileRuleCount ?? 0}
                 </div>
                 <div className="text-[11px] text-[var(--md-text-muted)]">规则</div>
               </div>
@@ -1471,12 +1481,24 @@ export const DashboardPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 overflow-y-auto pr-1">
               {availableCatalog.map((item) => {
                 const Icon = item.icon;
-                const active = cards.includes(item.id);
+                const disabledReason = getWidgetDisabledReason(item.id);
+                const active = cards.includes(item.id) && !disabledReason;
                 return (
                   <button
                     key={item.id}
-                    onClick={() => (active ? removeCard(item.id) : addCard(item.id))}
-                    className="p-3.5 rounded-2xl border text-left flex items-start justify-between gap-3 transition-all cursor-pointer"
+                    onClick={() => {
+                      if (disabledReason) {
+                        pushToast(`${disabledReason}，请先在「设置」中开启`, 'info');
+                        setShowPicker(false);
+                        setPage('settings');
+                        return;
+                      }
+                      if (cards.includes(item.id)) removeCard(item.id);
+                      else addCard(item.id);
+                    }}
+                    className={`p-3.5 rounded-2xl border text-left flex items-start justify-between gap-3 transition-all cursor-pointer ${
+                      disabledReason ? 'opacity-65' : ''
+                    }`}
                     style={
                       active
                         ? {
@@ -1495,11 +1517,16 @@ export const DashboardPage: React.FC = () => {
                         <Icon className="w-4 h-4 text-[var(--md-primary)]" />
                       </span>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-semibold truncate">{item.title}</span>
                           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/5 dark:bg-white/10 shrink-0">
                             {item.sizeLabel}
                           </span>
+                          {disabledReason && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                              设置中已关闭
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] opacity-80 mt-0.5 line-clamp-2">{item.desc}</p>
                       </div>

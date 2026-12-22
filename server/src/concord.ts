@@ -49,6 +49,14 @@ export interface ValidateResult {
   warnings: string[];
 }
 
+export interface BufferedCoreLog {
+  id: number;
+  time: string;
+  type: 'debug' | 'info' | 'warning' | 'error';
+  payload: string;
+  source: 'concord' | 'manager';
+}
+
 export const DEFAULT_STARTER_CONFIG = `# Concord (FlClash Rust Core) Default Configuration
 mixed-port: 7890
 allow-lan: true
@@ -85,6 +93,8 @@ export class ConcordManager {
   private lastExitCode: number | null = null;
   private lastError: string | null = null;
   private recentOutput: string[] = [];
+  private recentLogs: BufferedCoreLog[] = [];
+  private nextLogId = 1;
   private binaryAvailable = false;
   private version: string | null = null;
   private activeBinaryPath: string;
@@ -264,6 +274,11 @@ export class ConcordManager {
     return this.child !== null && !this.child.killed;
   }
 
+  getRecentLogs(limit = 300): BufferedCoreLog[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.round(limit)));
+    return this.recentLogs.slice(-safeLimit).map((item) => ({ ...item }));
+  }
+
   getStatus(): CoreStatus {
     const running = this.isRunning();
     const uptimeSeconds =
@@ -296,9 +311,27 @@ export class ConcordManager {
     if (!fs.existsSync(this.configFilePath)) {
       const effective = this.prepareEffectiveConfig(DEFAULT_STARTER_CONFIG, true);
       fs.writeFileSync(this.configFilePath, effective, 'utf-8');
-    } else {
-      this.syncRuntimeControllerFromDisk();
+      return;
     }
+
+    try {
+      const raw = fs.readFileSync(this.configFilePath, 'utf-8');
+      const loaded = yaml.load(raw);
+      if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
+        const obj = loaded as Record<string, unknown>;
+        const desiredController = this.cfg.concordController || '0.0.0.0:9090';
+        const controllerChanged = obj['external-controller'] !== desiredController;
+        const secretChanged = Boolean(this.cfg.concordSecret) && obj['secret'] !== this.cfg.concordSecret;
+        if (controllerChanged || secretChanged) {
+          const effective = this.prepareEffectiveConfig(raw, true);
+          fs.writeFileSync(this.configFilePath, effective, 'utf-8');
+          return;
+        }
+      }
+    } catch {
+      // fall through to syncRuntimeControllerFromDisk
+    }
+    this.syncRuntimeControllerFromDisk();
   }
 
   prepareEffectiveConfig(rawYaml: string, applyRuntimeState = false): string {
@@ -447,7 +480,8 @@ export class ConcordManager {
 
     const attachLineStream = (
       stream: NodeJS.ReadableStream | null,
-      target: NodeJS.WriteStream
+      target: NodeJS.WriteStream,
+      isStderr: boolean
     ) => {
       if (!stream) return;
       const decoder = new StringDecoder('utf8');
@@ -459,20 +493,20 @@ export class ConcordManager {
         for (const line of lines) {
           if (!line.trim()) continue;
           target.write(`${line}\n`);
-          this.pushOutput(line);
+          this.pushOutput(line, 'concord', isStderr);
         }
       });
       stream.on('end', () => {
         const tail = (buffer + decoder.end()).trim();
         if (tail) {
           target.write(`${tail}\n`);
-          this.pushOutput(tail);
+          this.pushOutput(tail, 'concord', isStderr);
         }
       });
     };
 
-    attachLineStream(proc.stdout, process.stdout);
-    attachLineStream(proc.stderr, process.stderr);
+    attachLineStream(proc.stdout, process.stdout, false);
+    attachLineStream(proc.stderr, process.stderr, true);
 
     proc.on('error', (err) => {
       this.lastError = err.message;
@@ -660,11 +694,58 @@ export class ConcordManager {
     }
   }
 
-  private pushOutput(line: string): void {
-    const timestamp = new Date().toISOString().slice(11, 19);
+  private pushOutput(
+    line: string,
+    source: 'concord' | 'manager' = 'manager',
+    isStderr = false
+  ): void {
+    const now = new Date();
+    const timestamp = now.toISOString().slice(11, 19);
     this.recentOutput.push(`[${timestamp}] ${line}`);
     if (this.recentOutput.length > 120) {
       this.recentOutput.splice(0, this.recentOutput.length - 120);
     }
+
+    const parsed = this.parseLogLine(line, source, isStderr);
+    this.recentLogs.push({
+      id: this.nextLogId++,
+      time: now.toISOString(),
+      type: parsed.type,
+      payload: parsed.payload,
+      source,
+    });
+    if (this.recentLogs.length > 300) {
+      this.recentLogs.splice(0, this.recentLogs.length - 300);
+    }
+  }
+
+  private parseLogLine(
+    line: string,
+    source: 'concord' | 'manager',
+    isStderr: boolean
+  ): { type: BufferedCoreLog['type']; payload: string } {
+    const trimmed = line.trim();
+    const levelMatch = trimmed.match(/^\[(DEBUG|INFO|WARN|WARNING|ERROR)\]\s*(.*)$/i);
+    if (levelMatch) {
+      const rawLevel = levelMatch[1].toLowerCase();
+      const type: BufferedCoreLog['type'] =
+        rawLevel === 'warn' || rawLevel === 'warning'
+          ? 'warning'
+          : rawLevel === 'debug' || rawLevel === 'error' || rawLevel === 'info'
+            ? rawLevel
+            : 'info';
+      return { type, payload: levelMatch[2] || trimmed };
+    }
+    if (source === 'manager') {
+      const lower = trimmed.toLowerCase();
+      if (lower.includes('error') || lower.includes('failed')) {
+        return { type: 'error', payload: trimmed };
+      }
+      if (lower.includes('exited') || lower.includes('auto-restart')) {
+        return { type: 'warning', payload: trimmed };
+      }
+      return { type: 'info', payload: trimmed };
+    }
+    return { type: isStderr ? 'warning' : 'info', payload: trimmed };
   }
 }

@@ -4,6 +4,7 @@ import path from 'node:path';
 import yaml from 'js-yaml';
 import type { AppConfig } from './config.js';
 import { ConcordManager, DEFAULT_STARTER_CONFIG } from './concord.js';
+import { isPrivateOrLanHost, openUrlStream, readStreamToText } from './httpClient.js';
 import {
   applyProfileOverride,
   hasActiveOverride,
@@ -43,8 +44,6 @@ export class ProfileStore {
   private readonly profilesDir: string;
   private readonly indexPath: string;
   private profiles: ProfileMeta[] = [];
-  private autoUpdateTimer: NodeJS.Timeout | null = null;
-  private runningPerProfileUpdate = false;
 
   constructor(
     private readonly cfg: AppConfig,
@@ -55,14 +54,10 @@ export class ProfileStore {
     fs.mkdirSync(this.profilesDir, { recursive: true });
     this.loadIndex();
     this.bootstrapInitialProfile();
-    this.startPerProfileScheduler();
   }
 
   stop(): void {
-    if (this.autoUpdateTimer) {
-      clearInterval(this.autoUpdateTimer);
-      this.autoUpdateTimer = null;
-    }
+    // Profile auto-update scheduling is unified inside SettingsStore
   }
 
   list(): ProfileMeta[] {
@@ -413,24 +408,40 @@ export class ProfileStore {
     filename?: string;
     subscriptionInfo?: SubscriptionInfo;
   }> {
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'FlClash/v0.9.0 clash-verge mihomo',
-        Accept: 'text/yaml, application/x-yaml, text/plain, */*',
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(25000),
-    });
+    const headers: Record<string, string> = {
+      'User-Agent': 'FlClash/v0.9.0 clash-verge mihomo',
+      Accept: 'text/yaml, application/x-yaml, text/plain, */*',
+    };
 
-    if (!res.ok) {
-      throw new Error(`Failed to fetch subscription (HTTP ${res.status} ${res.statusText})`);
+    const proxyPort =
+      this.concord.isRunning() && !isPrivateOrLanHost(url) ? this.concord.getMixedPort() : null;
+
+    let res;
+    if (proxyPort) {
+      try {
+        res = await openUrlStream(url, headers, proxyPort, 25_000);
+      } catch (proxyErr) {
+        console.warn(
+          '[concord-webui] Subscription fetch via local proxy failed, falling back to direct:',
+          proxyErr instanceof Error ? proxyErr.message : String(proxyErr)
+        );
+        res = await openUrlStream(url, headers, null, 25_000);
+      }
+    } else {
+      res = await openUrlStream(url, headers, null, 25_000);
     }
 
-    const content = await res.text();
+    const content = await readStreamToText(res, 20 * 1024 * 1024);
     this.assertValidYaml(content);
 
-    const userinfoHeader = res.headers.get('subscription-userinfo');
-    const disposition = res.headers.get('content-disposition');
+    const getHeader = (name: string): string | null => {
+      const val = res.headers[name.toLowerCase()];
+      if (Array.isArray(val)) return val.join(', ');
+      return typeof val === 'string' ? val : null;
+    };
+
+    const userinfoHeader = getHeader('subscription-userinfo');
+    const disposition = getHeader('content-disposition');
 
     return {
       content,
@@ -518,42 +529,6 @@ export class ProfileStore {
       return { proxyCount, ruleCount, proxyGroups };
     } catch {
       return { proxyCount: 0, ruleCount: 0, proxyGroups: [] };
-    }
-  }
-
-  private startPerProfileScheduler(): void {
-    this.autoUpdateTimer = setInterval(() => {
-      void this.tickPerProfileAutoUpdate();
-    }, 5 * 60 * 1000);
-    this.autoUpdateTimer.unref();
-  }
-
-  private async tickPerProfileAutoUpdate(): Promise<void> {
-    if (this.runningPerProfileUpdate) return;
-    this.runningPerProfileUpdate = true;
-    try {
-      const now = Date.now();
-      const candidates = this.profiles.filter(
-        (p) => p.type === 'url' && Boolean(p.url) && p.autoUpdate === true
-      );
-      for (const p of candidates) {
-        const intervalMin = Math.max(15, p.autoUpdateDurationMinutes ?? 1440);
-        const lastTs = new Date(p.updatedAt).getTime();
-        if (Number.isFinite(lastTs) && now - lastTs < intervalMin * 60 * 1000) {
-          continue;
-        }
-        try {
-          await this.refresh(p.id);
-          console.log(`[concord-webui] Per-profile auto-updated "${p.name}" (every ${intervalMin}m)`);
-        } catch (err) {
-          console.warn(
-            `[concord-webui] Per-profile auto-update failed for "${p.name}":`,
-            err instanceof Error ? err.message : String(err)
-          );
-        }
-      }
-    } finally {
-      this.runningPerProfileUpdate = false;
     }
   }
 

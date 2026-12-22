@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
-  Clock,
   Code2,
   Copy,
   FilePlus2,
@@ -49,9 +48,6 @@ export const ProfilesPage: React.FC = () => {
   const {
     api,
     connSettings,
-    features,
-    serverSettings,
-    setPage,
     refreshCoreState,
     pushToast,
   } = useApp();
@@ -477,34 +473,6 @@ export const ProfilesPage: React.FC = () => {
           </button>
         </div>
       </div>
-
-      {/* Auto-Update Status Banner (when global feature enabled) */}
-      {features.autoUpdateProfiles && serverSettings && (
-        <div
-          className="rounded-2xl px-4 py-3 flex items-center justify-between gap-3 flex-wrap text-xs"
-          style={{
-            backgroundColor: 'var(--md-primary-container)',
-            color: 'var(--md-on-primary-container)',
-          }}
-        >
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 shrink-0" />
-            <span>
-              已启用后台定时自动更新：每 <strong>{serverSettings.autoUpdateIntervalHours}</strong> 小时刷新远程订阅
-              {serverSettings.lastAutoUpdateAt
-                ? ` · 上次自动更新于 ${formatRelativeTime(serverSettings.lastAutoUpdateAt)}`
-                : ' · 等待首次定时执行'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPage('settings')}
-            className="font-semibold underline underline-offset-2 cursor-pointer"
-          >
-            调整周期
-          </button>
-        </div>
-      )}
 
       {/* Profiles Grid (FlClash App Card Aesthetic) */}
       {loading && profiles.length === 0 ? (

@@ -14,9 +14,7 @@ export interface FeatureFlags {
   dnsQuery: boolean;
   closedConnections: boolean;
   connectionGrouping: boolean;
-  autoUpdateProfiles: boolean;
   showNodeDetails: boolean;
-  showCoreConsole: boolean;
 }
 
 export interface LatencyTestConfig {
@@ -25,9 +23,9 @@ export interface LatencyTestConfig {
 }
 
 export interface ServerSettings {
-  autoUpdateProfiles: boolean;
-  autoUpdateIntervalHours: number;
-  lastAutoUpdateAt: string | null;
+  autoUpdateRuleProviders: boolean;
+  autoUpdateRuleProvidersIntervalHours: number;
+  lastRuleProvidersUpdateAt: string | null;
   autoUpdateCore: boolean;
   autoUpdateCoreIntervalHours: number;
   lastCoreCheckAt: string | null;
@@ -335,6 +333,15 @@ export interface LogEntry {
   time: string;
   type: 'debug' | 'info' | 'warning' | 'error' | string;
   payload: string;
+  source?: 'concord' | 'manager';
+}
+
+export interface BufferedCoreLog {
+  id: number;
+  time: string;
+  type: 'debug' | 'info' | 'warning' | 'error';
+  payload: string;
+  source: 'concord' | 'manager';
 }
 
 export interface SubscriptionInfo {

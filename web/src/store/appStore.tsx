@@ -10,7 +10,9 @@ import type {
   CoreStatus,
   FeatureFlags,
   LatencyTestConfig,
+  LogEntry,
   NavPage,
+  NetCheckResponse,
   SeedColor,
   ServerSettings,
   ThemeMode,
@@ -54,6 +56,18 @@ interface AppContextValue {
   clearClosedConnections: () => void;
   trafficAnalytics: TrafficAnalytics;
   resetTrafficAnalytics: () => void;
+  netCheck: NetCheckResponse | null;
+  netCheckLoading: boolean;
+  runNetCheck: (options?: { silent?: boolean }) => Promise<void>;
+  logs: LogEntry[];
+  logsPaused: boolean;
+  setLogsPaused: (paused: boolean) => void;
+  clearLogs: () => void;
+  reloadRecentLogs: () => Promise<void>;
+  logStreamStatus: 'connected' | 'connecting' | 'disconnected';
+  logStreamLevel: string;
+  debugLogsActive: boolean;
+  setDebugLogsActive: (active: boolean) => void;
   refreshCoreState: () => Promise<void>;
   updateConcordConfig: (patch: Partial<ConcordConfig>) => Promise<void>;
   toasts: ToastMessage[];
@@ -74,9 +88,7 @@ export const DEFAULT_FEATURES: FeatureFlags = {
   dnsQuery: true,
   closedConnections: true,
   connectionGrouping: true,
-  autoUpdateProfiles: false,
   showNodeDetails: false,
-  showCoreConsole: false,
 };
 
 const DEFAULT_LATENCY: LatencyTestConfig = {
@@ -168,6 +180,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     readStorage<TrafficAnalytics>(STORAGE_KEYS.analytics, createEmptyAnalytics())
   );
 
+  const [netCheck, setNetCheck] = useState<NetCheckResponse | null>(null);
+  const [netCheckLoading, setNetCheckLoading] = useState(false);
+  const netCheckInFlightRef = useRef(false);
+
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logsPaused, setLogsPaused] = useState(false);
+  const [logStreamStatus, setLogStreamStatus] = useState<
+    'connected' | 'connecting' | 'disconnected'
+  >('disconnected');
+  const [debugLogsActive, setDebugLogsActive] = useState(false);
+  const logsPausedRef = useRef(logsPaused);
+  logsPausedRef.current = logsPaused;
+  const nextLogIdRef = useRef(1);
+  const recentLogsLoadedRef = useRef(false);
+
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(1);
 
@@ -205,11 +232,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (patch: Partial<ServerSettings>) => {
       const updated = await api.updateServerSettings(patch);
       setServerSettings(updated);
-      setFeaturesState((prev) => {
-        const next = { ...prev, autoUpdateProfiles: updated.autoUpdateProfiles };
-        localStorage.setItem(STORAGE_KEYS.features, JSON.stringify(next));
-        return next;
-      });
     },
     [api]
   );
@@ -224,13 +246,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (key === 'dnsQuery' && !value && page === 'dns') {
         setPage('dashboard');
       }
-      if (key === 'autoUpdateProfiles' && connSettings.mode === 'managed') {
-        void updateServerSettings({ autoUpdateProfiles: Boolean(value) }).catch(() => {
-          // handled gracefully if offline
-        });
-      }
     },
-    [connSettings.mode, page, updateServerSettings]
+    [page]
   );
 
   const clearClosedConnections = useCallback(() => {
@@ -243,6 +260,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTrafficAnalytics(fresh);
     localStorage.setItem(STORAGE_KEYS.analytics, JSON.stringify(fresh));
   }, []);
+
+  const clearLogs = useCallback(() => {
+    setLogs([]);
+  }, []);
+
+  const reloadRecentLogs = useCallback(async () => {
+    if (connSettings.mode !== 'managed') return;
+    try {
+      const res = await api.getRecentCoreLogs(300);
+      recentLogsLoadedRef.current = true;
+      const historyEntries: LogEntry[] = (res.logs || [])
+        .slice()
+        .reverse()
+        .map((item) => ({
+          id: nextLogIdRef.current++,
+          time: new Date(item.time).toLocaleTimeString('zh-CN', { hour12: false }),
+          type: item.type,
+          payload: item.payload,
+          source: item.source,
+        }));
+      if (historyEntries.length === 0) return;
+      setLogs((prev) => {
+        if (prev.length === 0) return historyEntries.slice(0, 500);
+        const existingKeys = new Set(prev.slice(0, 120).map((e) => `${e.type}|${e.payload}`));
+        const uniqueHistory = historyEntries.filter(
+          (e) => !existingKeys.has(`${e.type}|${e.payload}`)
+        );
+        return [...prev, ...uniqueHistory].slice(0, 500);
+      });
+    } catch {
+      // ignore if managed backend is unreachable
+    }
+  }, [api, connSettings.mode]);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -258,6 +308,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     []
   );
+
+  const runNetCheck = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (connSettings.mode !== 'managed') {
+        if (!options?.silent) {
+          pushToast('网络探测仅在内置托管模式下可用', 'info');
+        }
+        return;
+      }
+      if (netCheckInFlightRef.current) return;
+      netCheckInFlightRef.current = true;
+      setNetCheckLoading(true);
+      try {
+        const res = await api.runNetCheck();
+        setNetCheck(res);
+      } catch (err) {
+        if (!options?.silent) {
+          pushToast(err instanceof Error ? err.message : '网络检测失败', 'error');
+        }
+      } finally {
+        netCheckInFlightRef.current = false;
+        setNetCheckLoading(false);
+      }
+    },
+    [api, connSettings.mode, pushToast]
+  );
+
+  // Clear cached netcheck if connection settings change
+  useEffect(() => {
+    setNetCheck(null);
+  }, [api, connSettings.mode]);
 
   // Sync Material You theme + seed color onto <html>
   useEffect(() => {
@@ -284,11 +365,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCoreStatus(status);
         if (srvSettings) {
           setServerSettings(srvSettings);
-          setFeaturesState((prev) =>
-            prev.autoUpdateProfiles === srvSettings.autoUpdateProfiles
-              ? prev
-              : { ...prev, autoUpdateProfiles: srvSettings.autoUpdateProfiles }
-          );
         }
       } catch {
         setCoreStatus(null);
@@ -336,12 +412,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     let closed = false;
-    const sockets: WebSocket[] = [];
+    const activeSockets = new Set<WebSocket>();
+    const reconnectTimers = new Set<ReturnType<typeof setTimeout>>();
 
     const connectWs = (path: string, onJson: (data: unknown) => void) => {
-      try {
-        const ws = new WebSocket(api.buildConcordWsUrl(path));
-        sockets.push(ws);
+      let attempt = 0;
+
+      const open = () => {
+        if (closed) return;
+        let ws: WebSocket;
+        try {
+          ws = new WebSocket(api.buildConcordWsUrl(path));
+        } catch {
+          return;
+        }
+        activeSockets.add(ws);
+
+        ws.onopen = () => {
+          attempt = 0;
+        };
+
         ws.onmessage = (evt) => {
           if (closed) return;
           try {
@@ -350,9 +440,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             // ignore non-json frames
           }
         };
-      } catch {
-        // ignore ws errors
-      }
+
+        ws.onerror = () => {
+          // onclose handles reconnect
+        };
+
+        ws.onclose = () => {
+          activeSockets.delete(ws);
+          if (closed) return;
+          attempt += 1;
+          const delayMs = Math.min(5000, 1000 * attempt);
+          const timer = setTimeout(() => {
+            reconnectTimers.delete(timer);
+            open();
+          }, delayMs);
+          reconnectTimers.add(timer);
+        };
+      };
+
+      open();
     };
 
     connectWs('/traffic', (data) => {
@@ -472,15 +578,128 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       closed = true;
-      for (const ws of sockets) {
+      for (const timer of reconnectTimers) {
+        clearTimeout(timer);
+      }
+      reconnectTimers.clear();
+      for (const ws of activeSockets) {
         try {
+          ws.onclose = null;
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      activeSockets.clear();
+    };
+  }, [api, concordConnected]);
+
+  // Reset preload flag when connection settings change
+  useEffect(() => {
+    recentLogsLoadedRef.current = false;
+  }, [api, connSettings.mode]);
+
+  // Preload recent Concord stderr/startup logs in managed mode so Logs page is immediately populated
+  useEffect(() => {
+    if (connSettings.mode !== 'managed') return;
+    if (!recentLogsLoadedRef.current) {
+      void reloadRecentLogs();
+    }
+  }, [connSettings.mode, concordConnected, reloadRecentLogs]);
+
+  // Compute effective log stream level: respect core config (default info) and only request debug on demand
+  const configuredLogLevel = (concordConfig?.['log-level'] || 'info').toLowerCase();
+  const logStreamLevel = debugLogsActive
+    ? 'debug'
+    : ['debug', 'info', 'warning', 'error'].includes(configuredLogLevel)
+      ? configuredLogLevel
+      : 'info';
+
+  // Persistent Concord /logs WebSocket with auto-reconnect (avoids wiping logs on tab switch or flooding debug h2 frames)
+  useEffect(() => {
+    if (!concordConnected) {
+      setLogStreamStatus('disconnected');
+      return;
+    }
+    if (configuredLogLevel === 'silent' && !debugLogsActive) {
+      setLogStreamStatus('disconnected');
+      return;
+    }
+
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const connect = () => {
+      if (cancelled) return;
+      setLogStreamStatus('connecting');
+      try {
+        ws = new WebSocket(api.buildConcordWsUrl(`/logs?level=${encodeURIComponent(logStreamLevel)}`));
+      } catch {
+        setLogStreamStatus('disconnected');
+        return;
+      }
+
+      ws.onopen = () => {
+        if (cancelled) return;
+        attempt = 0;
+        setLogStreamStatus('connected');
+      };
+
+      ws.onmessage = (evt) => {
+        if (cancelled || logsPausedRef.current) return;
+        try {
+          const data = JSON.parse(String(evt.data)) as {
+            type?: string;
+            level?: string;
+            payload?: string;
+            message?: string;
+          };
+          const rawLevel = (data.type || data.level || 'info').toLowerCase();
+          const normalizedType = rawLevel === 'warn' ? 'warning' : rawLevel;
+          const payload = data.payload || data.message || String(evt.data);
+          const entry: LogEntry = {
+            id: nextLogIdRef.current++,
+            time: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+            type: normalizedType,
+            payload,
+            source: 'concord',
+          };
+          setLogs((prev) => [entry, ...prev.slice(0, 499)]);
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onerror = () => {
+        // onclose will handle reconnect
+      };
+
+      ws.onclose = () => {
+        if (cancelled) return;
+        setLogStreamStatus('disconnected');
+        attempt += 1;
+        const delayMs = Math.min(5000, 1000 * attempt);
+        reconnectTimer = setTimeout(connect, delayMs);
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws) {
+        try {
+          ws.onclose = null;
           ws.close();
         } catch {
           // ignore
         }
       }
     };
-  }, [api, concordConnected]);
+  }, [api, concordConnected, configuredLogLevel, debugLogsActive, logStreamLevel]);
 
   const value: AppContextValue = {
     page,
@@ -511,6 +730,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearClosedConnections,
     trafficAnalytics,
     resetTrafficAnalytics,
+    netCheck,
+    netCheckLoading,
+    runNetCheck,
+    logs,
+    logsPaused,
+    setLogsPaused,
+    clearLogs,
+    reloadRecentLogs,
+    logStreamStatus,
+    logStreamLevel,
+    debugLogsActive,
+    setDebugLogsActive,
     refreshCoreState,
     updateConcordConfig,
     toasts,

@@ -2,28 +2,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { loadConfig } from './config.js';
+import { APP_VERSION, loadConfig } from './config.js';
 import { ConcordManager } from './concord.js';
 import { ProfileStore } from './profiles.js';
 import { attachConcordWsProxy, createConcordHttpProxy, safeTokenEquals } from './proxy.js';
 import { SettingsStore } from './settings.js';
 import { runNetCheck } from './tools.js';
 import { CoreUpdater } from './updater.js';
-
-function loadAppVersion(): string {
-  try {
-    const dir = path.dirname(fileURLToPath(import.meta.url));
-    const pkgPath = path.resolve(dir, '../package.json');
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-    return pkg.version || '0.1.3';
-  } catch {
-    return '0.1.3';
-  }
-}
-
-const APP_VERSION = loadAppVersion();
 
 async function main() {
   const cfg = loadConfig();
@@ -34,7 +20,7 @@ async function main() {
 
   const profiles = new ProfileStore(cfg, concord);
   const updater = new CoreUpdater(cfg, concord);
-  const settingsStore = new SettingsStore(cfg, profiles, updater);
+  const settingsStore = new SettingsStore(cfg, profiles, updater, concord);
 
   if (cfg.autoStart && concord.getStatus().binaryAvailable) {
     await concord.start();
@@ -158,6 +144,12 @@ async function main() {
     }
   });
 
+  app.get('/api/core/logs/recent', (req, res) => {
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 300;
+    res.json({ logs: concord.getRecentLogs(limit) });
+  });
+
   app.post('/api/core/validate', async (req, res) => {
     const content = typeof req.body?.content === 'string' ? req.body.content : '';
     if (!content.trim()) {
@@ -241,31 +233,6 @@ async function main() {
       const runtime = profiles.getRuntimeContent(req.params.id, override);
       const validation = validate ? await concord.validateConfig(runtime.content) : undefined;
       res.json({ id: req.params.id, ...runtime, validation });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  app.get('/api/profiles/:id/export', (req, res) => {
-    try {
-      const meta = profiles.getById(req.params.id);
-      if (!meta) {
-        res.status(404).json({ error: 'Profile not found' });
-        return;
-      }
-      const kind = req.query.kind === 'runtime' ? 'runtime' : 'raw';
-      const content =
-        kind === 'runtime'
-          ? profiles.getRuntimeContent(req.params.id).content
-          : profiles.getContent(req.params.id);
-      const safeBase = (meta.name || meta.id).replace(/[\\/:*?"<>|]+/g, '_').trim() || meta.id;
-      const filename = kind === 'runtime' ? `${safeBase}.runtime.yaml` : `${safeBase}.yaml`;
-      res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${filename.replace(/[^\x20-\x7E]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`
-      );
-      res.send(content);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

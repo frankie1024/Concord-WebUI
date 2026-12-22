@@ -1,4 +1,5 @@
 import type {
+  BufferedCoreLog,
   ConcordConfig,
   ConcordVersion,
   ConnectionSettings,
@@ -112,6 +113,13 @@ export class ApiClient {
   restartCore(): Promise<CoreStatus> {
     return this.requestJson<CoreStatus>('/api/core/restart', {
       method: 'POST',
+      headers: this.serverHeaders(),
+    });
+  }
+
+  getRecentCoreLogs(limit = 300): Promise<{ logs: BufferedCoreLog[] }> {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    return this.requestJson<{ logs: BufferedCoreLog[] }>(`/api/core/logs/recent?${qs}`, {
       headers: this.serverHeaders(),
     });
   }

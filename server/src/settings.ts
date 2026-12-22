@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AppConfig } from './config.js';
+import type { ConcordManager } from './concord.js';
 import type { ProfileStore } from './profiles.js';
 import type { CoreUpdater } from './updater.js';
 
 export interface ServerSettings {
-  autoUpdateProfiles: boolean;
-  autoUpdateIntervalHours: number;
-  lastAutoUpdateAt: string | null;
+  autoUpdateRuleProviders: boolean;
+  autoUpdateRuleProvidersIntervalHours: number;
+  lastRuleProvidersUpdateAt: string | null;
   autoUpdateCore: boolean;
   autoUpdateCoreIntervalHours: number;
   lastCoreCheckAt: string | null;
@@ -17,9 +18,9 @@ export interface ServerSettings {
 }
 
 const DEFAULT_SETTINGS: ServerSettings = {
-  autoUpdateProfiles: false,
-  autoUpdateIntervalHours: 24,
-  lastAutoUpdateAt: null,
+  autoUpdateRuleProviders: false,
+  autoUpdateRuleProvidersIntervalHours: 24,
+  lastRuleProvidersUpdateAt: null,
   autoUpdateCore: false,
   autoUpdateCoreIntervalHours: 12,
   lastCoreCheckAt: null,
@@ -33,18 +34,37 @@ export class SettingsStore {
   private settings: ServerSettings;
   private timer: NodeJS.Timeout | null = null;
   private startupCheckTimer: NodeJS.Timeout | null = null;
+  private startupProfileTimer: NodeJS.Timeout | null = null;
+  private startupRuleProvidersTimer: NodeJS.Timeout | null = null;
   private runningProfileUpdate = false;
+  private runningRuleProvidersUpdate = false;
+  private lastRuleProvidersAttemptAt = 0;
   private runningCoreUpdate = false;
 
   constructor(
     private readonly cfg: AppConfig,
     private readonly profiles: ProfileStore,
-    private readonly updater?: CoreUpdater
+    private readonly updater?: CoreUpdater,
+    private readonly concord?: ConcordManager
   ) {
     this.filePath = path.join(this.cfg.dataDir, 'settings.json');
     this.settings = this.load();
     this.syncUpdaterOptions();
     this.syncScheduler();
+
+    // Check due per-profile subscriptions shortly after startup so overdue profiles don't wait
+    this.startupProfileTimer = setTimeout(() => {
+      this.startupProfileTimer = null;
+      void this.tickProfilesAutoUpdate();
+    }, 60_000);
+    this.startupProfileTimer.unref();
+
+    // Check due rule providers shortly after startup
+    this.startupRuleProvidersTimer = setTimeout(() => {
+      this.startupRuleProvidersTimer = null;
+      void this.tickRuleProvidersAutoUpdate();
+    }, 75_000);
+    this.startupRuleProvidersTimer.unref();
 
     // Perform a gentle background check shortly after startup so UI knows if an update exists
     if (this.updater) {
@@ -62,11 +82,20 @@ export class SettingsStore {
   }
 
   update(patch: Partial<ServerSettings>): ServerSettings {
-    if (typeof patch.autoUpdateProfiles === 'boolean') {
-      this.settings.autoUpdateProfiles = patch.autoUpdateProfiles;
+    const prevAutoUpdateRules = this.settings.autoUpdateRuleProviders;
+    const prevRulesInterval = this.settings.autoUpdateRuleProvidersIntervalHours;
+
+    if (typeof patch.autoUpdateRuleProviders === 'boolean') {
+      this.settings.autoUpdateRuleProviders = patch.autoUpdateRuleProviders;
     }
-    if (typeof patch.autoUpdateIntervalHours === 'number' && Number.isFinite(patch.autoUpdateIntervalHours)) {
-      this.settings.autoUpdateIntervalHours = Math.max(1, Math.min(720, Math.round(patch.autoUpdateIntervalHours)));
+    if (
+      typeof patch.autoUpdateRuleProvidersIntervalHours === 'number' &&
+      Number.isFinite(patch.autoUpdateRuleProvidersIntervalHours)
+    ) {
+      this.settings.autoUpdateRuleProvidersIntervalHours = Math.max(
+        1,
+        Math.min(720, Math.round(patch.autoUpdateRuleProvidersIntervalHours))
+      );
     }
     if (typeof patch.autoUpdateCore === 'boolean') {
       this.settings.autoUpdateCore = patch.autoUpdateCore;
@@ -94,6 +123,15 @@ export class SettingsStore {
     this.save();
     this.syncUpdaterOptions();
     this.syncScheduler();
+
+    if (
+      this.settings.autoUpdateRuleProviders &&
+      (!prevAutoUpdateRules || this.settings.autoUpdateRuleProvidersIntervalHours < prevRulesInterval)
+    ) {
+      this.lastRuleProvidersAttemptAt = 0;
+      void this.tickRuleProvidersAutoUpdate();
+    }
+
     return this.get();
   }
 
@@ -116,6 +154,14 @@ export class SettingsStore {
       clearTimeout(this.startupCheckTimer);
       this.startupCheckTimer = null;
     }
+    if (this.startupProfileTimer) {
+      clearTimeout(this.startupProfileTimer);
+      this.startupProfileTimer = null;
+    }
+    if (this.startupRuleProvidersTimer) {
+      clearTimeout(this.startupRuleProvidersTimer);
+      this.startupRuleProvidersTimer = null;
+    }
   }
 
   private syncUpdaterOptions(): void {
@@ -132,31 +178,36 @@ export class SettingsStore {
       this.timer = null;
     }
 
-    // Check every 30 minutes for profile auto-updates and core update checks/auto-updates
+    // Unified scheduler: check every 5 minutes for due per-profile, rule provider, and core updates
     this.timer = setInterval(() => {
       void this.tickProfilesAutoUpdate();
+      void this.tickRuleProvidersAutoUpdate();
       void this.tickCoreCheck(true);
-    }, 30 * 60 * 1000);
+    }, 5 * 60 * 1000);
     this.timer.unref();
   }
 
   private async tickProfilesAutoUpdate(): Promise<void> {
-    if (this.runningProfileUpdate || !this.settings.autoUpdateProfiles) return;
-
-    const intervalMs = this.settings.autoUpdateIntervalHours * 60 * 60 * 1000;
-    const lastTs = this.settings.lastAutoUpdateAt ? new Date(this.settings.lastAutoUpdateAt).getTime() : 0;
-    if (Date.now() - lastTs < intervalMs) return;
+    if (this.runningProfileUpdate) return;
 
     this.runningProfileUpdate = true;
     try {
-      const urlProfiles = this.profiles.list().filter((p) => p.type === 'url' && p.url);
-      if (urlProfiles.length > 0) {
-        console.log(`[concord-webui] Auto-updating ${urlProfiles.length} remote subscription(s)...`);
-      }
-      for (const p of urlProfiles) {
+      const now = Date.now();
+      const candidates = this.profiles
+        .list()
+        .filter((p) => p.type === 'url' && Boolean(p.url) && p.autoUpdate === true);
+
+      for (const p of candidates) {
+        const intervalMin = Math.max(15, p.autoUpdateDurationMinutes ?? 1440);
+        const lastTs = new Date(p.updatedAt).getTime();
+        if (Number.isFinite(lastTs) && now - lastTs < intervalMin * 60 * 1000) {
+          continue;
+        }
         try {
           await this.profiles.refresh(p.id);
-          console.log(`[concord-webui] Auto-updated profile "${p.name}"`);
+          console.log(
+            `[concord-webui] Auto-updated profile "${p.name}" (every ${intervalMin}m)`
+          );
         } catch (err) {
           console.warn(
             `[concord-webui] Auto-update failed for "${p.name}":`,
@@ -164,10 +215,121 @@ export class SettingsStore {
           );
         }
       }
-      this.settings.lastAutoUpdateAt = new Date().toISOString();
-      this.save();
     } finally {
       this.runningProfileUpdate = false;
+    }
+  }
+
+  private async tickRuleProvidersAutoUpdate(): Promise<void> {
+    if (
+      this.runningRuleProvidersUpdate ||
+      !this.settings.autoUpdateRuleProviders ||
+      !this.concord ||
+      !this.concord.isRunning()
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    const intervalMs = this.settings.autoUpdateRuleProvidersIntervalHours * 60 * 60 * 1000;
+
+    // Avoid hammering every 5 minutes; per-provider updatedAt below prevents unnecessary refreshes
+    if (this.lastRuleProvidersAttemptAt > 0 && now - this.lastRuleProvidersAttemptAt < 15 * 60 * 1000) {
+      return;
+    }
+
+    this.runningRuleProvidersUpdate = true;
+    this.lastRuleProvidersAttemptAt = now;
+    try {
+      const baseUrl = this.concord.getUpstreamBaseUrl();
+      const secret = this.concord.getUpstreamSecret();
+      const headers: Record<string, string> = {};
+      if (secret) {
+        headers['Authorization'] = `Bearer ${secret}`;
+      }
+
+      const listRes = await fetch(`${baseUrl}/providers/rules`, {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!listRes.ok) {
+        return;
+      }
+
+      const payload = (await listRes.json()) as {
+        providers?: Record<string, { name?: string; updatedAt?: string; vehicleType?: string }>;
+      };
+      const allProviders = Object.entries(payload.providers || {})
+        .map(([key, item]) => ({
+          name: item?.name || key,
+          updatedAt: item?.updatedAt,
+          vehicleType: item?.vehicleType,
+        }))
+        .filter((p) => {
+          const vt = (p.vehicleType || '').toLowerCase();
+          return vt !== 'inline' && vt !== 'file';
+        });
+
+      if (allProviders.length === 0) {
+        return;
+      }
+
+      const dueProviders = allProviders.filter((p) => {
+        if (!p.updatedAt) return true;
+        const ts = Date.parse(p.updatedAt);
+        return !Number.isFinite(ts) || now - ts >= intervalMs;
+      });
+
+      if (dueProviders.length === 0) {
+        return;
+      }
+
+      let updatedCount = 0;
+      let failedCount = 0;
+      const concurrency = 3;
+
+      for (let i = 0; i < dueProviders.length; i += concurrency) {
+        const batch = dueProviders.slice(i, i + concurrency);
+        const results = await Promise.allSettled(
+          batch.map(async (p) => {
+            const res = await fetch(`${baseUrl}/providers/rules/${encodeURIComponent(p.name)}`, {
+              method: 'PUT',
+              headers,
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+          })
+        );
+        results.forEach((result, idx) => {
+          if (result.status === 'fulfilled') {
+            updatedCount += 1;
+          } else {
+            failedCount += 1;
+            console.warn(
+              `[concord-webui] Auto-update rule provider "${batch[idx].name}" failed:`,
+              result.reason instanceof Error ? result.reason.message : String(result.reason)
+            );
+          }
+        });
+      }
+
+      if (updatedCount > 0) {
+        this.settings.lastRuleProvidersUpdateAt = new Date().toISOString();
+        this.save();
+        console.log(
+          `[concord-webui] Auto-updated ${updatedCount}/${dueProviders.length} rule providers` +
+            (failedCount > 0 ? ` (${failedCount} failed)` : '')
+        );
+      }
+    } catch (err) {
+      console.warn(
+        '[concord-webui] Background rule providers auto-update failed:',
+        err instanceof Error ? err.message : String(err)
+      );
+    } finally {
+      this.runningRuleProvidersUpdate = false;
     }
   }
 

@@ -64,3 +64,10 @@ export function isProxyGroupType(type: string): boolean {
   const t = type.toLowerCase();
   return ['selector', 'urltest', 'fallback', 'loadbalance', 'relay', 'smart'].includes(t);
 }
+
+export function extractGroupGlyph(name: string): string {
+  const match = name.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}A-Za-z0-9]/u);
+  if (match) return match[0].toUpperCase();
+  const trimmed = name.trim();
+  return trimmed ? Array.from(trimmed)[0] : '#';
+}

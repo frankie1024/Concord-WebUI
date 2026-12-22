@@ -14,6 +14,7 @@ import {
 import { useApp } from '../store/appStore';
 import type { ProxyItem, ProxyProvider } from '../types';
 import {
+  extractGroupGlyph,
   formatBytes,
   formatExpireDate,
   getLatestDelay,
@@ -21,13 +22,6 @@ import {
 } from '../utils/format';
 
 type SortMode = 'default' | 'latency' | 'name';
-
-function extractGroupGlyph(name: string): string {
-  const match = name.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}A-Za-z0-9]/u);
-  if (match) return match[0].toUpperCase();
-  const trimmed = name.trim();
-  return trimmed ? Array.from(trimmed)[0] : '#';
-}
 
 function formatProxyTypeLabel(rawType?: string): string {
   if (!rawType) return 'Node';
@@ -81,7 +75,6 @@ export const ProxiesPage: React.FC = () => {
   const [proxiesMap, setProxiesMap] = useState<Record<string, ProxyItem>>({});
   const [providers, setProviders] = useState<ProxyProvider[]>([]);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
-  const [initializedExpand, setInitializedExpand] = useState(false);
 
   const [search, setSearch] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('default');
@@ -144,17 +137,6 @@ export const ProxiesPage: React.FC = () => {
 
     return filtered;
   }, [proxiesMap, concordConfig?.mode]);
-
-  // Expand the first 2 primary groups by default (matching FlClash App layout)
-  useEffect(() => {
-    if (groups.length === 0 || initializedExpand) return;
-    const initial: Record<string, boolean> = {};
-    groups.slice(0, 2).forEach((g) => {
-      initial[g.name] = true;
-    });
-    setExpandedGroups(initial);
-    setInitializedExpand(true);
-  }, [groups, initializedExpand]);
 
   const getFilteredNodes = useCallback(
     (group: ProxyItem) => {
@@ -230,6 +212,15 @@ export const ProxiesPage: React.FC = () => {
         next[g.name] = true;
       });
       setExpandedGroups(next);
+    }
+  };
+
+  const handleModeChange = async (mode: 'rule' | 'global' | 'direct') => {
+    try {
+      await updateConcordConfig({ mode });
+      pushToast(`已切换到 ${mode.toUpperCase()} 模式`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '切换模式失败', 'error');
     }
   };
 
@@ -517,7 +508,7 @@ export const ProxiesPage: React.FC = () => {
               return (
                 <button
                   key={m}
-                  onClick={() => void updateConcordConfig({ mode: m })}
+                  onClick={() => void handleModeChange(m)}
                   className="px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer"
                   style={
                     active

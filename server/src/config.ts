@@ -5,6 +5,18 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function loadAppVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
+    return pkg.version || '0.1.3';
+  } catch {
+    return '0.1.3';
+  }
+}
+
+export const APP_VERSION = loadAppVersion();
+
 export interface AppConfig {
   webHost: string;
   webPort: number;

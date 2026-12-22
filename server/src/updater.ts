@@ -1,18 +1,17 @@
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import https from 'node:https';
+import type http from 'node:http';
 import path from 'node:path';
-import tls from 'node:tls';
 import { promisify } from 'node:util';
-import type { AppConfig } from './config.js';
+import { APP_VERSION, type AppConfig } from './config.js';
 import type { ConcordManager, CoreReleaseMeta } from './concord.js';
+import { openUrlStream, readStreamToText } from './httpClient.js';
 
 const execFileAsync = promisify(execFile);
 
 const UPSTREAM_RELEASES_API = 'https://api.github.com/repos/concord-net/concord/releases?per_page=10';
-const USER_AGENT = 'Concord-WebUI-Updater/0.1.3';
+const USER_AGENT = `Concord-WebUI-Updater/${APP_VERSION}`;
 
 export type CoreUpdatePhase =
   | 'idle'
@@ -181,199 +180,6 @@ function applyGithubProxy(url: string, proxyPrefix: string): string {
   if (!url.startsWith('https://github.com/')) return url;
   const normalized = cleaned.endsWith('/') ? cleaned : `${cleaned}/`;
   return `${normalized}${url}`;
-}
-
-function requestViaHttpConnectProxy(
-  proxyPort: number,
-  targetUrl: string,
-  headers: Record<string, string>,
-  timeoutMs: number
-): Promise<http.IncomingMessage> {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(targetUrl);
-    if (parsed.protocol !== 'https:') {
-      const req = http.request(
-        {
-          hostname: '127.0.0.1',
-          port: proxyPort,
-          method: 'GET',
-          path: targetUrl,
-          headers: { ...headers, Host: parsed.host },
-          timeout: timeoutMs,
-        },
-        (res) => resolve(res)
-      );
-      req.on('timeout', () => req.destroy(new Error('Proxy HTTP request timeout')));
-      req.on('error', reject);
-      req.end();
-      return;
-    }
-
-    let settled = false;
-    const resolveOnce = (res: http.IncomingMessage) => {
-      if (settled) return;
-      settled = true;
-      resolve(res);
-    };
-    const rejectOnce = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    };
-
-    const targetPort = Number(parsed.port || 443);
-    const connectReq = http.request({
-      hostname: '127.0.0.1',
-      port: proxyPort,
-      method: 'CONNECT',
-      path: `${parsed.hostname}:${targetPort}`,
-      headers: { Host: `${parsed.hostname}:${targetPort}` },
-      timeout: Math.min(timeoutMs, 15_000),
-    });
-
-    connectReq.on('connect', (connectRes, socket) => {
-      if (connectRes.statusCode !== 200) {
-        socket.destroy();
-        rejectOnce(new Error(`Proxy CONNECT failed with HTTP ${connectRes.statusCode}`));
-        return;
-      }
-
-      socket.on('error', (err) => {
-        socket.destroy();
-        rejectOnce(err);
-      });
-
-      const tlsSocket = tls.connect({
-        socket,
-        servername: parsed.hostname,
-      });
-
-      tlsSocket.on('error', (err) => {
-        tlsSocket.destroy();
-        socket.destroy();
-        rejectOnce(err);
-      });
-
-      const httpsReq = https.request(
-        {
-          hostname: parsed.hostname,
-          port: targetPort,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: 'GET',
-          headers: { ...headers, Host: parsed.host },
-          agent: false,
-          createConnection: () => tlsSocket,
-          timeout: timeoutMs,
-        },
-        (res) => resolveOnce(res)
-      );
-
-      httpsReq.on('timeout', () => {
-        httpsReq.destroy(new Error('HTTPS request timeout via proxy'));
-        tlsSocket.destroy();
-        socket.destroy();
-      });
-      httpsReq.on('error', (err) => {
-        tlsSocket.destroy();
-        socket.destroy();
-        rejectOnce(err);
-      });
-      httpsReq.end();
-    });
-
-    connectReq.on('timeout', () => connectReq.destroy(new Error('Proxy CONNECT timeout')));
-    connectReq.on('error', rejectOnce);
-    connectReq.end();
-  });
-}
-
-function requestDirect(
-  targetUrl: string,
-  headers: Record<string, string>,
-  timeoutMs: number
-): Promise<http.IncomingMessage> {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(targetUrl);
-    const client = parsed.protocol === 'https:' ? https : http;
-    const req = client.request(
-      targetUrl,
-      {
-        method: 'GET',
-        headers,
-        timeout: timeoutMs,
-      },
-      (res) => resolve(res)
-    );
-    req.on('timeout', () => req.destroy(new Error('Direct request timeout')));
-    req.on('error', reject);
-    req.end();
-  });
-}
-
-async function openUrlStream(
-  url: string,
-  headers: Record<string, string>,
-  proxyPort: number | null,
-  timeoutMs: number,
-  maxRedirects = 8
-): Promise<http.IncomingMessage> {
-  let currentUrl = url;
-  let currentHeaders = { ...headers };
-
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    const res = proxyPort
-      ? await requestViaHttpConnectProxy(proxyPort, currentUrl, currentHeaders, timeoutMs)
-      : await requestDirect(currentUrl, currentHeaders, timeoutMs);
-
-    const status = res.statusCode || 0;
-    const location = res.headers.location;
-    if ([301, 302, 303, 307, 308].includes(status) && location) {
-      res.resume();
-      const prevHost = new URL(currentUrl).host;
-      const nextUrl = new URL(location, currentUrl).toString();
-      const nextHost = new URL(nextUrl).host;
-      if (nextHost !== prevHost) {
-        const sanitized: Record<string, string> = {};
-        for (const [k, v] of Object.entries(currentHeaders)) {
-          if (k.toLowerCase() !== 'authorization') sanitized[k] = v;
-        }
-        currentHeaders = sanitized;
-      }
-      currentUrl = nextUrl;
-      continue;
-    }
-
-    if (status >= 400) {
-      const chunks: Buffer[] = [];
-      for await (const chunk of res) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        if (chunks.reduce((acc, b) => acc + b.length, 0) > 4096) break;
-      }
-      const bodyPreview = Buffer.concat(chunks).toString('utf-8').slice(0, 300);
-      throw new Error(`HTTP ${status}: ${bodyPreview || res.statusMessage || 'Request failed'}`);
-    }
-
-    return res;
-  }
-
-  throw new Error('Too many redirects while fetching upstream resource');
-}
-
-function readStreamToText(stream: http.IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    stream.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > maxBytes) {
-        stream.destroy(new Error('Response exceeded maximum size'));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    stream.on('error', reject);
-    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-  });
 }
 
 function writeStreamToFileWithSha256(
@@ -605,6 +411,57 @@ export class CoreUpdater {
     };
   }
 
+  private async fetchUpstreamReleases(): Promise<void> {
+    const headers: Record<string, string> = {
+      'User-Agent': USER_AGENT,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (process.env.GITHUB_TOKEN) {
+      headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
+    }
+
+    const raw = await this.fetchTextSmart(UPSTREAM_RELEASES_API, headers, 15_000);
+    const parsed = JSON.parse(raw) as GitHubRelease[];
+    if (!Array.isArray(parsed)) {
+      throw new Error('Unexpected GitHub releases API response');
+    }
+
+    const mapped = parsed
+      .filter((r) => !r.draft && Boolean(r.tag_name))
+      .map((r) => this.mapRelease(r));
+
+    this.availableReleases = mapped;
+    this.latestRelease =
+      mapped.find((r) => !r.prerelease && Boolean(r.downloadUrl)) ||
+      mapped.find((r) => !r.prerelease) ||
+      mapped[0] ||
+      null;
+    this.lastCheckedAt = new Date().toISOString();
+  }
+
+  private beginUpdateTask(requestedTag?: string): string | undefined {
+    if (this.busy) {
+      throw new Error('内核正在更新，请等待完成');
+    }
+    if (!this.targetSuffix) {
+      throw new Error(`当前运行平台 (${process.platform}/${process.arch}) 暂无官方预编译 Concord 二进制`);
+    }
+
+    const cleanedTag = requestedTag?.trim() || undefined;
+    this.busy = true;
+    this.phase = 'checking';
+    this.progress = 0;
+    this.downloadedBytes = 0;
+    this.totalBytes = 0;
+    this.error = null;
+    this.targetTag = cleanedTag ?? null;
+    this.startedAt = new Date().toISOString();
+    this.finishedAt = null;
+    this.message = '正在准备更新 Concord 内核...';
+    return cleanedTag;
+  }
+
   async checkForUpdates(): Promise<CoreUpdateState> {
     if (this.busy) {
       return this.getState();
@@ -618,32 +475,7 @@ export class CoreUpdater {
     }
 
     try {
-      const headers: Record<string, string> = {
-        'User-Agent': USER_AGENT,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      };
-      if (process.env.GITHUB_TOKEN) {
-        headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
-      }
-
-      const raw = await this.fetchTextSmart(UPSTREAM_RELEASES_API, headers, 15_000);
-      const parsed = JSON.parse(raw) as GitHubRelease[];
-      if (!Array.isArray(parsed)) {
-        throw new Error('Unexpected GitHub releases API response');
-      }
-
-      const mapped = parsed
-        .filter((r) => !r.draft && Boolean(r.tag_name))
-        .map((r) => this.mapRelease(r));
-
-      this.availableReleases = mapped;
-      this.latestRelease =
-        mapped.find((r) => !r.prerelease && Boolean(r.downloadUrl)) ||
-        mapped.find((r) => !r.prerelease) ||
-        mapped[0] ||
-        null;
-      this.lastCheckedAt = new Date().toISOString();
+      await this.fetchUpstreamReleases();
 
       if (!this.busy) {
         this.phase = 'idle';
@@ -666,48 +498,14 @@ export class CoreUpdater {
   }
 
   startUpdateAsync(requestedTag?: string): CoreUpdateState {
-    if (this.busy) {
-      throw new Error('内核正在更新，请等待完成');
-    }
-    if (!this.targetSuffix) {
-      throw new Error(`当前运行平台 (${process.platform}/${process.arch}) 暂无官方预编译 Concord 二进制`);
-    }
-
-    this.busy = true;
-    this.phase = 'checking';
-    this.progress = 0;
-    this.downloadedBytes = 0;
-    this.totalBytes = 0;
-    this.error = null;
-    this.targetTag = requestedTag?.trim() || null;
-    this.startedAt = new Date().toISOString();
-    this.finishedAt = null;
-    this.message = '正在准备更新 Concord 内核...';
-
-    void this.executeUpdate(requestedTag?.trim() || undefined);
+    const cleanedTag = this.beginUpdateTask(requestedTag);
+    void this.executeUpdate(cleanedTag);
     return this.getState();
   }
 
   async applyUpdateAndWait(requestedTag?: string): Promise<CoreUpdateState> {
-    if (this.busy) {
-      throw new Error('内核正在更新');
-    }
-    if (!this.targetSuffix) {
-      throw new Error(`Unsupported platform ${process.platform}/${process.arch}`);
-    }
-
-    this.busy = true;
-    this.phase = 'checking';
-    this.progress = 0;
-    this.downloadedBytes = 0;
-    this.totalBytes = 0;
-    this.error = null;
-    this.targetTag = requestedTag?.trim() || null;
-    this.startedAt = new Date().toISOString();
-    this.finishedAt = null;
-    this.message = '正在准备更新 Concord 内核...';
-
-    await this.executeUpdate(requestedTag?.trim() || undefined);
+    const cleanedTag = this.beginUpdateTask(requestedTag);
+    await this.executeUpdate(cleanedTag);
     return this.getState();
   }
 
@@ -737,26 +535,7 @@ export class CoreUpdater {
         !this.latestRelease ||
         (requestedTag && !this.availableReleases.some((r) => r.tag === requestedTag))
       ) {
-        const headers: Record<string, string> = {
-          'User-Agent': USER_AGENT,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-        };
-        if (process.env.GITHUB_TOKEN) {
-          headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
-        }
-        const raw = await this.fetchTextSmart(UPSTREAM_RELEASES_API, headers, 15_000);
-        const parsed = JSON.parse(raw) as GitHubRelease[];
-        if (Array.isArray(parsed)) {
-          const mapped = parsed.filter((r) => !r.draft && Boolean(r.tag_name)).map((r) => this.mapRelease(r));
-          this.availableReleases = mapped;
-          this.latestRelease =
-            mapped.find((r) => !r.prerelease && Boolean(r.downloadUrl)) ||
-            mapped.find((r) => !r.prerelease) ||
-            mapped[0] ||
-            null;
-          this.lastCheckedAt = new Date().toISOString();
-        }
+        await this.fetchUpstreamReleases();
       }
 
       const targetRelease = requestedTag
