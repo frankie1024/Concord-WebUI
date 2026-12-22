@@ -75,6 +75,8 @@ export class ConcordManager {
   private activeControllerPort = 9090;
   private activeSecret = '';
   private stopping = false;
+  private restartTimer: NodeJS.Timeout | null = null;
+  private consecutiveFailures = 0;
 
   constructor(private readonly cfg: AppConfig) {
     fs.mkdirSync(this.cfg.concordHome, { recursive: true });
@@ -257,6 +259,10 @@ export class ConcordManager {
     }
 
     this.ensureConfigFileExists();
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     this.stopping = false;
     this.lastError = null;
     this.lastExitCode = null;
@@ -297,26 +303,48 @@ export class ConcordManager {
 
     proc.on('exit', (code, signal) => {
       this.lastExitCode = code;
+      const runDurationMs = this.startedAt ? Date.now() - this.startedAt.getTime() : 0;
       this.pushOutput(`[concord-web] Concord exited (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
-      if (!this.stopping && code !== 0) {
-        this.lastError = `Concord exited unexpectedly with code ${code ?? signal}`;
-      }
       if (this.child === proc) {
         this.child = null;
         this.startedAt = null;
       }
+      if (!this.stopping && code !== 0) {
+        this.lastError = `Concord exited unexpectedly with code ${code ?? signal}`;
+        if (runDurationMs > 30_000) {
+          this.consecutiveFailures = 0;
+        }
+        this.consecutiveFailures += 1;
+        if (this.consecutiveFailures <= 5) {
+          const delayMs = Math.min(30_000, this.consecutiveFailures * 3000);
+          this.pushOutput(`[concord-web] Scheduling auto-restart in ${delayMs / 1000}s (attempt ${this.consecutiveFailures}/5)...`);
+          this.restartTimer = setTimeout(() => {
+            this.restartTimer = null;
+            if (!this.stopping && !this.isRunning()) {
+              void this.start();
+            }
+          }, delayMs);
+        }
+      }
     });
 
     await this.waitBrieflyForReady(1500);
+    if (this.isRunning()) {
+      this.consecutiveFailures = 0;
+    }
     return this.getStatus();
   }
 
   async stop(): Promise<CoreStatus> {
+    this.stopping = true;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     if (!this.child) {
       return this.getStatus();
     }
 
-    this.stopping = true;
     const proc = this.child;
     this.pushOutput('[concord-web] Stopping Concord process...');
 
