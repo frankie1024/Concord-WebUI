@@ -1,38 +1,90 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  Gauge,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Crosshair,
   RefreshCw,
   Search,
   Server,
   SlidersHorizontal,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import { useApp } from '../store/appStore';
 import type { ProxyItem, ProxyProvider } from '../types';
 import {
   formatBytes,
   formatExpireDate,
-  getLatencyColorClass,
   getLatestDelay,
   isProxyGroupType,
 } from '../utils/format';
 
 type SortMode = 'default' | 'latency' | 'name';
 
+function extractGroupGlyph(name: string): string {
+  const match = name.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}A-Za-z0-9]/u);
+  if (match) return match[0].toUpperCase();
+  const trimmed = name.trim();
+  return trimmed ? Array.from(trimmed)[0] : '#';
+}
+
+function formatProxyTypeLabel(rawType?: string): string {
+  if (!rawType) return 'Node';
+  const lower = rawType.toLowerCase();
+  const map: Record<string, string> = {
+    selector: 'Selector',
+    urltest: 'URLTest',
+    fallback: 'Fallback',
+    loadbalance: 'LoadBalance',
+    smart: 'Smart',
+    direct: 'Direct',
+    reject: 'Reject',
+    rejectdrop: 'RejectDrop',
+    pass: 'Pass',
+    relay: 'Relay',
+    shadowsocks: 'SS',
+    shadowsocksr: 'SSR',
+    vmess: 'VMess',
+    vless: 'VLESS',
+    trojan: 'Trojan',
+    hysteria: 'Hysteria',
+    hysteria2: 'Hysteria2',
+    tuic: 'TUIC',
+    wireguard: 'WireGuard',
+    anytls: 'AnyTLS',
+    socks5: 'SOCKS5',
+    http: 'HTTP',
+  };
+  return map[lower] || rawType;
+}
+
+function getPlainLatencyTextClass(delay?: number): string {
+  if (delay === undefined || delay === null) return 'text-[var(--md-primary)]';
+  if (delay <= 0) return 'text-rose-500';
+  if (delay < 150) return 'text-emerald-600 dark:text-emerald-400';
+  if (delay < 400) return 'text-amber-600 dark:text-amber-400';
+  return 'text-rose-600 dark:text-rose-400';
+}
+
 export const ProxiesPage: React.FC = () => {
   const { api, concordConnected, concordConfig, updateConcordConfig, pushToast } = useApp();
 
   const [proxiesMap, setProxiesMap] = useState<Record<string, ProxyItem>>({});
   const [providers, setProviders] = useState<ProxyProvider[]>([]);
-  const [selectedGroup, setSelectedGroup] = useState<string>('');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [initializedExpand, setInitializedExpand] = useState(false);
+
   const [search, setSearch] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('default');
   const [hideUnavailable, setHideUnavailable] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [testingGroup, setTestingGroup] = useState(false);
+  const [testingGroups, setTestingGroups] = useState<Record<string, boolean>>({});
   const [testingNodes, setTestingNodes] = useState<Record<string, boolean>>({});
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
+  const [highlightedNode, setHighlightedNode] = useState<string | null>(null);
+
+  const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const loadProxies = useCallback(async () => {
     if (!concordConnected) return;
@@ -85,52 +137,93 @@ export const ProxiesPage: React.FC = () => {
     return filtered;
   }, [proxiesMap, concordConfig?.mode]);
 
+  // Expand the first 2 primary groups by default (matching FlClash App layout)
   useEffect(() => {
-    if (groups.length === 0) {
-      setSelectedGroup('');
-      return;
-    }
-    if (!groups.some((g) => g.name === selectedGroup)) {
-      setSelectedGroup(groups[0].name);
-    }
-  }, [groups, selectedGroup]);
+    if (groups.length === 0 || initializedExpand) return;
+    const initial: Record<string, boolean> = {};
+    groups.slice(0, 2).forEach((g) => {
+      initial[g.name] = true;
+    });
+    setExpandedGroups(initial);
+    setInitializedExpand(true);
+  }, [groups, initializedExpand]);
 
-  const activeGroup = groups.find((g) => g.name === selectedGroup);
+  const getFilteredNodes = useCallback(
+    (group: ProxyItem) => {
+      if (!group.all) return [];
+      const q = search.trim().toLowerCase();
+      const groupMatches = q ? group.name.toLowerCase().includes(q) : false;
 
-  const visibleNodes = useMemo(() => {
-    if (!activeGroup?.all) return [];
+      let items = group.all.map((name) => ({
+        name,
+        detail: proxiesMap[name],
+        delay: getLatestDelay(proxiesMap[name]?.history),
+      }));
+
+      if (q && !groupMatches) {
+        items = items.filter(
+          (i) =>
+            i.name.toLowerCase().includes(q) ||
+            (i.detail?.type || '').toLowerCase().includes(q)
+        );
+      }
+
+      if (hideUnavailable) {
+        items = items.filter((i) => i.delay === undefined || i.delay > 0);
+      }
+
+      if (sortMode === 'latency') {
+        items.sort((a, b) => {
+          const da = a.delay && a.delay > 0 ? a.delay : Number.MAX_SAFE_INTEGER;
+          const db = b.delay && b.delay > 0 ? b.delay : Number.MAX_SAFE_INTEGER;
+          return da - db;
+        });
+      } else if (sortMode === 'name') {
+        items.sort((a, b) => a.name.localeCompare(b.name));
+      }
+
+      return items;
+    },
+    [proxiesMap, search, hideUnavailable, sortMode]
+  );
+
+  // Filter out empty groups when searching
+  const visibleGroups = useMemo(() => {
     const q = search.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter(
+      (g) => g.name.toLowerCase().includes(q) || getFilteredNodes(g).length > 0
+    );
+  }, [groups, search, getFilteredNodes]);
 
-    let items = activeGroup.all.map((name) => ({
-      name,
-      detail: proxiesMap[name],
-      delay: getLatestDelay(proxiesMap[name]?.history),
-    }));
+  // Two independent vertical masonry columns (left: 0,2,4... right: 1,3,5...)
+  const { leftColumn, rightColumn } = useMemo(() => {
+    const left: ProxyItem[] = [];
+    const right: ProxyItem[] = [];
+    visibleGroups.forEach((g, idx) => {
+      if (idx % 2 === 0) left.push(g);
+      else right.push(g);
+    });
+    return { leftColumn: left, rightColumn: right };
+  }, [visibleGroups]);
 
-    if (q) {
-      items = items.filter(
-        (i) =>
-          i.name.toLowerCase().includes(q) ||
-          (i.detail?.type || '').toLowerCase().includes(q)
-      );
-    }
+  const toggleGroup = (name: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [name]: !prev[name] }));
+  };
 
-    if (hideUnavailable) {
-      items = items.filter((i) => i.delay === undefined || i.delay > 0);
-    }
+  const anyExpanded = visibleGroups.some((g) => Boolean(expandedGroups[g.name]));
 
-    if (sortMode === 'latency') {
-      items.sort((a, b) => {
-        const da = a.delay && a.delay > 0 ? a.delay : Number.MAX_SAFE_INTEGER;
-        const db = b.delay && b.delay > 0 ? b.delay : Number.MAX_SAFE_INTEGER;
-        return da - db;
+  const toggleExpandAll = () => {
+    if (anyExpanded) {
+      setExpandedGroups({});
+    } else {
+      const next: Record<string, boolean> = {};
+      visibleGroups.forEach((g) => {
+        next[g.name] = true;
       });
-    } else if (sortMode === 'name') {
-      items.sort((a, b) => a.name.localeCompare(b.name));
+      setExpandedGroups(next);
     }
-
-    return items;
-  }, [activeGroup, proxiesMap, search, hideUnavailable, sortMode]);
+  };
 
   const handleSelectNode = async (groupName: string, nodeName: string) => {
     try {
@@ -142,6 +235,22 @@ export const ProxiesPage: React.FC = () => {
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '切换节点失败', 'error');
     }
+  };
+
+  const handleLocateActive = (e: React.MouseEvent, group: ProxyItem) => {
+    e.stopPropagation();
+    if (!group.now) return;
+    if (!expandedGroups[group.name]) {
+      setExpandedGroups((prev) => ({ ...prev, [group.name]: true }));
+    }
+    const key = `${group.name}::${group.now}`;
+    setHighlightedNode(key);
+    setTimeout(() => {
+      nodeRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    setTimeout(() => {
+      setHighlightedNode((curr) => (curr === key ? null : curr));
+    }, 1400);
   };
 
   const handleTestSingle = async (e: React.MouseEvent, nodeName: string) => {
@@ -156,7 +265,10 @@ export const ProxiesPage: React.FC = () => {
           ...prev,
           [nodeName]: {
             ...existing,
-            history: [...(existing.history || []), { time: new Date().toISOString(), delay: res.delay }],
+            history: [
+              ...(existing.history || []),
+              { time: new Date().toISOString(), delay: res.delay },
+            ],
           },
         };
       });
@@ -177,17 +289,17 @@ export const ProxiesPage: React.FC = () => {
     }
   };
 
-  const handleTestGroup = async () => {
-    if (!activeGroup) return;
-    setTestingGroup(true);
+  const handleTestGroup = async (e: React.MouseEvent, groupName: string) => {
+    e.stopPropagation();
+    setTestingGroups((prev) => ({ ...prev, [groupName]: true }));
     try {
-      await api.testGroupDelay(activeGroup.name);
+      await api.testGroupDelay(groupName);
       await loadProxies();
-      pushToast(`已完成「${activeGroup.name}」分组测速`, 'success');
+      pushToast(`已完成「${groupName}」分组测速`, 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '分组测速失败', 'error');
     } finally {
-      setTestingGroup(false);
+      setTestingGroups((prev) => ({ ...prev, [groupName]: false }));
     }
   };
 
@@ -204,9 +316,165 @@ export const ProxiesPage: React.FC = () => {
     }
   };
 
+  const renderGroupCard = (group: ProxyItem) => {
+    const isExpanded = Boolean(expandedGroups[group.name]) || Boolean(search.trim());
+    const isTesting = Boolean(testingGroups[group.name]);
+    const nodes = isExpanded ? getFilteredNodes(group) : [];
+    const canSelect = group.type.toLowerCase() === 'selector';
+    const glyph = extractGroupGlyph(group.name);
+
+    return (
+      <section key={group.name} className="fl-group-card p-3.5 sm:p-4">
+        {/* Group Header */}
+        <div
+          onClick={() => toggleGroup(group.name)}
+          className="flex items-center justify-between gap-3 cursor-pointer select-none"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-[14px] bg-[var(--md-surface-low)] flex items-center justify-center text-sm font-semibold text-[var(--md-text-muted)] shrink-0">
+              {glyph}
+            </div>
+            <div className="min-w-0">
+              <div className="text-[15px] font-semibold leading-snug truncate">
+                {group.name}
+              </div>
+              <div className="text-xs text-[var(--md-text-muted)] truncate mt-0.5">
+                {group.now || '—'}
+              </div>
+            </div>
+          </div>
+
+          {isExpanded ? (
+            <div
+              className="flex items-center gap-1 shrink-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="inline-flex items-center gap-0.5 p-1 rounded-full bg-[var(--md-surface-low)]">
+                <button
+                  onClick={(e) => handleLocateActive(e, group)}
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--md-text-muted)] hover:bg-[var(--md-surface-high)] hover:text-[var(--md-text)] transition-colors cursor-pointer"
+                  title="定位当前选中节点"
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={(e) => void handleTestGroup(e, group.name)}
+                  disabled={isTesting}
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--md-text-muted)] hover:bg-[var(--md-surface-high)] hover:text-[var(--md-primary)] transition-colors cursor-pointer disabled:opacity-50"
+                  title="测试该分组延迟"
+                >
+                  <Zap
+                    className={`w-3.5 h-3.5 fill-current ${isTesting ? 'animate-pulse text-[var(--md-primary)]' : ''}`}
+                  />
+                </button>
+              </div>
+              <button
+                onClick={() => toggleGroup(group.name)}
+                className="w-8 h-8 rounded-full bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] flex items-center justify-center text-[var(--md-text)] transition-colors cursor-pointer"
+                title="收起分组"
+              >
+                <span className="text-[11px] leading-none">▼</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-[var(--md-text-muted)] font-medium">
+                {formatProxyTypeLabel(group.type)}
+              </span>
+              <span className="w-7 h-7 rounded-full bg-[var(--md-surface-low)] flex items-center justify-center text-[var(--md-text)] text-[10px] leading-none">
+                ▶
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Expanded 2-Column Inner Node Sub-Cards (FlClash App Style) */}
+        {isExpanded && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3.5">
+            {nodes.map(({ name, detail, delay }) => {
+              const isSelected = group.now === name;
+              const isNodeTesting = Boolean(testingNodes[name]);
+              const nodeKey = `${group.name}::${name}`;
+              const isHighlighted = highlightedNode === nodeKey;
+
+              return (
+                <div
+                  key={name}
+                  ref={(el) => {
+                    nodeRefs.current[nodeKey] = el;
+                  }}
+                  onClick={() => canSelect && void handleSelectNode(group.name, name)}
+                  className={`rounded-[16px] px-3.5 py-3 min-h-[78px] flex flex-col justify-between gap-2.5 transition-all ${
+                    canSelect ? 'cursor-pointer' : ''
+                  } ${
+                    isHighlighted
+                      ? 'ring-2 ring-[var(--md-primary)]'
+                      : ''
+                  }`}
+                  style={{
+                    backgroundColor: isSelected
+                      ? 'color-mix(in srgb, var(--md-primary-container) 55%, var(--md-surface-low))'
+                      : 'var(--md-surface-low)',
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-[13.5px] font-medium leading-snug line-clamp-2 break-all text-[var(--md-text)]">
+                      {name}
+                    </div>
+                    {isSelected && (
+                      <span
+                        className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5"
+                        style={{
+                          backgroundColor: 'var(--md-primary)',
+                          color: 'var(--md-on-primary)',
+                        }}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--md-text-muted)] truncate">
+                      {formatProxyTypeLabel(detail?.type)}
+                    </span>
+
+                    <button
+                      onClick={(e) => void handleTestSingle(e, name)}
+                      className={`inline-flex items-center justify-end text-xs font-semibold tabular-nums cursor-pointer hover:opacity-80 ${getPlainLatencyTextClass(
+                        delay
+                      )}`}
+                      title="点击测速"
+                    >
+                      {isNodeTesting ? (
+                        <Zap className="w-3.5 h-3.5 animate-pulse" />
+                      ) : delay === undefined ? (
+                        <Zap className="w-3.5 h-3.5" />
+                      ) : delay <= 0 ? (
+                        '超时'
+                      ) : (
+                        `${delay} ms`
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {nodes.length === 0 && (
+              <div className="col-span-full py-4 text-center text-xs text-[var(--md-text-muted)]">
+                没有符合过滤条件的节点
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  };
+
   if (!concordConnected) {
     return (
-      <div className="md-card p-10 text-center space-y-3">
+      <div className="fl-group-card p-10 text-center space-y-3">
         <WifiOff className="w-10 h-10 mx-auto text-[var(--md-text-muted)]" />
         <h2 className="text-base font-semibold">未连接到 Concord 内核</h2>
         <p className="text-xs text-[var(--md-text-muted)]">
@@ -218,40 +486,42 @@ export const ProxiesPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Top Toolbar: Mode Switch + Search + Sort + Group Ping */}
-      <div className="md-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
-          {(['rule', 'global', 'direct'] as const).map((m) => {
-            const active = (concordConfig?.mode || 'rule').toLowerCase() === m;
-            return (
-              <button
-                key={m}
-                onClick={() => void updateConcordConfig({ mode: m })}
-                className="px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer"
-                style={
-                  active
-                    ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
-                    : { color: 'var(--md-text-muted)' }
-                }
-              >
-                {m === 'rule' ? '规则' : m === 'global' ? '全局' : '直连'}
-              </button>
-            );
-          })}
-        </div>
+      {/* Compact FlClash Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-0.5 p-1 rounded-full bg-[var(--md-surface)] shadow-2xs">
+            {(['rule', 'global', 'direct'] as const).map((m) => {
+              const active = (concordConfig?.mode || 'rule').toLowerCase() === m;
+              return (
+                <button
+                  key={m}
+                  onClick={() => void updateConcordConfig({ mode: m })}
+                  className="px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer"
+                  style={
+                    active
+                      ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                      : { color: 'var(--md-text-muted)' }
+                  }
+                >
+                  {m === 'rule' ? '规则' : m === 'global' ? '全局' : '直连'}
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="flex flex-1 min-w-[200px] max-w-sm items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
-          <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)] shrink-0" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索节点或协议..."
-            className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
-          />
+          <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface)] shadow-2xs min-w-[180px] sm:min-w-[230px]">
+            <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)] shrink-0" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索策略组或节点..."
+              className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-xs">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-surface)] shadow-2xs text-xs">
             <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
             <select
               value={sortMode}
@@ -266,40 +536,39 @@ export const ProxiesPage: React.FC = () => {
 
           <button
             onClick={() => setHideUnavailable((v) => !v)}
-            className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-              hideUnavailable
-                ? 'border-transparent'
-                : 'bg-[var(--md-surface-low)] border-[var(--md-outline-variant)] text-[var(--md-text-muted)]'
-            }`}
+            className="px-3 py-1.5 rounded-full text-xs font-medium shadow-2xs transition-colors cursor-pointer"
             style={
               hideUnavailable
                 ? {
                     backgroundColor: 'var(--md-primary-container)',
                     color: 'var(--md-on-primary-container)',
                   }
-                : undefined
+                : {
+                    backgroundColor: 'var(--md-surface)',
+                    color: 'var(--md-text-muted)',
+                  }
             }
           >
             隐藏超时
           </button>
 
           <button
-            onClick={handleTestGroup}
-            disabled={!activeGroup || testingGroup}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50"
-            style={{
-              backgroundColor: 'var(--md-primary)',
-              color: 'var(--md-on-primary)',
-            }}
+            onClick={toggleExpandAll}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface)] shadow-2xs text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer"
+            title={anyExpanded ? '收起全部策略组' : '展开全部策略组'}
           >
-            <Gauge className={`w-3.5 h-3.5 ${testingGroup ? 'animate-spin' : ''}`} />
-            {testingGroup ? '测速中...' : '一键测速'}
+            {anyExpanded ? (
+              <ChevronsDownUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronsUpDown className="w-3.5 h-3.5" />
+            )}
+            <span>{anyExpanded ? '全部收起' : '全部展开'}</span>
           </button>
 
           <button
             onClick={() => void loadProxies()}
             disabled={loading}
-            className="p-2 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer"
+            className="p-2 rounded-full bg-[var(--md-surface)] shadow-2xs text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer"
             title="刷新节点"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -307,124 +576,27 @@ export const ProxiesPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Group Selector Chips (FlClash Material You Tabs) */}
-      {groups.length > 0 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {groups.map((g) => {
-            const active = g.name === activeGroup?.name;
-            return (
-              <button
-                key={g.name}
-                onClick={() => setSelectedGroup(g.name)}
-                className="shrink-0 flex items-center gap-2 px-4 py-2 rounded-2xl border text-left transition-all cursor-pointer"
-                style={
-                  active
-                    ? {
-                        backgroundColor: 'var(--md-primary-container)',
-                        borderColor: 'var(--md-primary)',
-                        color: 'var(--md-on-primary-container)',
-                      }
-                    : {
-                        backgroundColor: 'var(--md-surface)',
-                        borderColor: 'var(--md-outline-variant)',
-                      }
-                }
-              >
-                <div>
-                  <div className="text-xs font-semibold leading-tight">{g.name}</div>
-                  <div className="text-[10px] opacity-75 mt-0.5 max-w-[140px] truncate">
-                    {g.type} · {g.now || '—'}
-                  </div>
-                </div>
-                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-black/5 dark:bg-white/10 tabular-nums">
-                  {g.all?.length || 0}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* FlClash Two-Column Collapsible Proxy Group Cards */}
+      {visibleGroups.length > 0 ? (
+        <>
+          {/* Mobile / Tablet single column */}
+          <div className="flex flex-col gap-3.5 lg:hidden">
+            {visibleGroups.map((group) => renderGroupCard(group))}
+          </div>
 
-      {/* Node Cards Grid */}
-      {activeGroup ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {visibleNodes.map(({ name, detail, delay }) => {
-            const isSelected = activeGroup.now === name;
-            const isTesting = Boolean(testingNodes[name]);
-            const canSelect = activeGroup.type.toLowerCase() === 'selector';
-
-            return (
-              <div
-                key={name}
-                onClick={() => canSelect && void handleSelectNode(activeGroup.name, name)}
-                className={`rounded-[20px] p-3.5 border transition-all flex flex-col justify-between gap-2.5 ${
-                  canSelect ? 'cursor-pointer hover:-translate-y-0.5' : ''
-                }`}
-                style={
-                  isSelected
-                    ? {
-                        backgroundColor: 'var(--md-primary-container)',
-                        borderColor: 'var(--md-primary)',
-                        color: 'var(--md-on-primary-container)',
-                      }
-                    : {
-                        backgroundColor: 'var(--md-surface)',
-                        borderColor: 'var(--md-outline-variant)',
-                      }
-                }
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="text-sm font-semibold leading-snug line-clamp-2 break-all">
-                    {name}
-                  </div>
-                  {isSelected && (
-                    <span
-                      className="w-5 h-5 rounded-full flex items-center justify-center shrink-0"
-                      style={{
-                        backgroundColor: 'var(--md-primary)',
-                        color: 'var(--md-on-primary)',
-                      }}
-                    >
-                      <Check className="w-3 h-3" />
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-black/6 dark:bg-white/10 uppercase truncate">
-                      {detail?.type || 'Node'}
-                    </span>
-                    {detail?.udp && (
-                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-black/6 dark:bg-white/10">
-                        UDP
-                      </span>
-                    )}
-                  </div>
-
-                  <button
-                    onClick={(e) => void handleTestSingle(e, name)}
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-full tabular-nums cursor-pointer ${getLatencyColorClass(
-                      delay
-                    )}`}
-                    title="点击测试单节点延迟"
-                  >
-                    {isTesting
-                      ? '...'
-                      : delay === undefined
-                        ? '测速'
-                        : delay <= 0
-                          ? '超时'
-                          : `${delay} ms`}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+          {/* Desktop 2-column independent masonry */}
+          <div className="hidden lg:grid lg:grid-cols-2 gap-4 items-start">
+            <div className="flex flex-col gap-3.5">
+              {leftColumn.map((group) => renderGroupCard(group))}
+            </div>
+            <div className="flex flex-col gap-3.5">
+              {rightColumn.map((group) => renderGroupCard(group))}
+            </div>
+          </div>
+        </>
       ) : (
-        <div className="md-card p-8 text-center text-sm text-[var(--md-text-muted)]">
-          当前配置没有可用的策略组，请先在「配置」页导入订阅。
+        <div className="fl-group-card p-8 text-center text-sm text-[var(--md-text-muted)]">
+          当前没有匹配的策略组
         </div>
       )}
 
@@ -435,14 +607,15 @@ export const ProxiesPage: React.FC = () => {
             <Server className="w-4 h-4 text-[var(--md-primary)]" />
             代理集合（Providers）
           </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {providers.map((p) => {
-              const used = (p.subscriptionInfo?.Upload || 0) + (p.subscriptionInfo?.Download || 0);
+              const used =
+                (p.subscriptionInfo?.Upload || 0) + (p.subscriptionInfo?.Download || 0);
               const total = p.subscriptionInfo?.Total || 0;
               const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
 
               return (
-                <div key={p.name} className="md-card p-4 space-y-2.5">
+                <div key={p.name} className="fl-group-card p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="text-sm font-semibold">{p.name}</div>
@@ -456,7 +629,7 @@ export const ProxiesPage: React.FC = () => {
                     <button
                       onClick={() => void handleUpdateProvider(p.name)}
                       disabled={updatingProvider === p.name}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] border border-[var(--md-outline-variant)] cursor-pointer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] cursor-pointer"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${updatingProvider === p.name ? 'animate-spin' : ''}`}
@@ -475,7 +648,9 @@ export const ProxiesPage: React.FC = () => {
                       </div>
                       <div className="flex justify-between text-[11px] text-[var(--md-text-muted)] tabular-nums">
                         <span>已用 {formatBytes(used)}</span>
-                        <span>共 {formatBytes(total)} ({pct}%)</span>
+                        <span>
+                          共 {formatBytes(total)} ({pct}%)
+                        </span>
                       </div>
                     </div>
                   )}

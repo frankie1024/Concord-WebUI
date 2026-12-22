@@ -256,7 +256,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
         {/* Scrollable Page Viewport */}
         <main className="flex-1 overflow-y-auto px-4 md:px-7 py-5 pb-24 md:pb-8">
-          <div className="max-w-6xl mx-auto">{children}</div>
+          <div className="max-w-[1380px] mx-auto">{children}</div>
         </main>
       </div>
 
