@@ -175,6 +175,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     typeof document === 'undefined' ? true : !document.hidden
   );
   const [logConsumersActive, setLogConsumersActive] = useState(false);
+  const [coreOutputActive, setCoreOutputActive] = useState(false);
 
   // Sync feature flags into telemetryStore for zero-cost ingestion checks
   telemetryStore.trackClosedConnections = features.closedConnections;
@@ -194,6 +195,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLogConsumersActive(telemetryStore.hasLogConsumers());
     return telemetryStore.onLogConsumerChange(() => {
       setLogConsumersActive(telemetryStore.hasLogConsumers());
+    });
+  }, []);
+
+  // Track whether Dashboard coreConsole card is mounted (on-demand recentOutput!)
+  useEffect(() => {
+    setCoreOutputActive(telemetryStore.hasCoreOutputConsumers());
+    return telemetryStore.onCoreOutputConsumerChange(() => {
+      setCoreOutputActive(telemetryStore.hasCoreOutputConsumers());
     });
   }, []);
 
@@ -318,7 +327,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (connSettings.mode === 'managed') {
       try {
         const [status, srvSettings] = await Promise.all([
-          api.getSystemStatus(features.showCoreConsole),
+          api.getSystemStatus(features.showCoreConsole || coreOutputActive),
           api.getServerSettings().catch(() => null),
         ]);
         setCoreStatus(status);
@@ -341,7 +350,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       setConcordConnected(false);
     }
-  }, [api, connSettings.mode, features.showCoreConsole]);
+  }, [api, connSettings.mode, coreOutputActive, features.showCoreConsole]);
 
   const updateConcordConfig = useCallback(
     async (patch: Partial<ConcordConfig>) => {
@@ -410,6 +419,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Eliminates 4x WS handshakes, 5s HTTP polling, and sends Delta connections!
   // =========================================================================
   const muxWsRef = useRef<WebSocket | null>(null);
+  const sendMuxSubscriptionRef = useRef<() => void>(() => {});
 
   const sendMuxSubscription = useCallback(() => {
     const ws = muxWsRef.current;
@@ -421,6 +431,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         features.trafficStats ||
         features.closedConnections);
     const needLogs =
+      concordConnected &&
       pageVisible &&
       logConsumersActive &&
       !(configuredLogLevel === 'silent' && !debugLogsActive);
@@ -434,11 +445,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logs: needLogs,
         logLevel: logStreamLevel,
         status: true,
-        includeOutput: features.showCoreConsole && page === 'dashboard',
+        includeOutput: (features.showCoreConsole || coreOutputActive) && page === 'dashboard',
       })
     );
   }, [
+    concordConnected,
     configuredLogLevel,
+    coreOutputActive,
     debugLogsActive,
     features.closedConnections,
     features.showCoreConsole,
@@ -448,6 +461,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     page,
     pageVisible,
   ]);
+
+  // Keep ref fresh so ws.onopen always sends the latest subscription mask after reconnects
+  sendMuxSubscriptionRef.current = sendMuxSubscription;
 
   // Re-send subscription mask whenever page/visibility/log-demand changes (0 reconnects!)
   useEffect(() => {
@@ -484,10 +500,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         consecutiveFailures = 0;
         muxConnectedRef.current = true;
         setMuxFallbackActive(false);
-        if (telemetryStore.hasLogConsumers()) {
-          telemetryStore.setLogStreamStatus('connected');
-        }
-        sendMuxSubscription();
+        sendMuxSubscriptionRef.current();
       };
 
       ws.onmessage = (evt) => {

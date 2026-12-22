@@ -166,6 +166,13 @@ export const SettingsPage: React.FC = () => {
   const [remoteSecretDraft, setRemoteSecretDraft] = useState(connSettings.remoteSecret);
   const [webTokenDraft, setWebTokenDraft] = useState(connSettings.webAuthToken);
 
+  useEffect(() => {
+    setModeDraft(connSettings.mode);
+    setRemoteUrlDraft(connSettings.remoteUrl);
+    setRemoteSecretDraft(connSettings.remoteSecret);
+    setWebTokenDraft(connSettings.webAuthToken);
+  }, [connSettings.mode, connSettings.remoteUrl, connSettings.remoteSecret, connSettings.webAuthToken]);
+
   const [logLevel, setLogLevel] = useState(concordConfig?.['log-level'] || 'info');
   const [activeTipId, setActiveTipId] = useState<string>('ports');
 

@@ -31,11 +31,19 @@ type ClientSub struct {
 }
 
 type muxClient struct {
-	conn     *websocket.Conn
-	sendCh   chan []byte
-	mu       sync.RWMutex
-	sub      ClientSub
-	sentFull bool
+	conn      *websocket.Conn
+	sendCh    chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	mu        sync.RWMutex
+	sub       ClientSub
+	sentFull  bool
+}
+
+func (c *muxClient) close() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+	})
 }
 
 func (c *muxClient) getSub() ClientSub {
@@ -55,6 +63,12 @@ func (c *muxClient) setSub(s ClientSub) {
 
 func (c *muxClient) trySend(msg []byte) {
 	select {
+	case <-c.done:
+		return
+	default:
+	}
+	select {
+	case <-c.done:
 	case c.sendCh <- msg:
 	default:
 		// Drop oldest tick under slow consumer backpressure rather than stalling the hub
@@ -148,6 +162,7 @@ func (h *StreamHub) ServeMuxWS(w http.ResponseWriter, r *http.Request) {
 	client := &muxClient{
 		conn:   conn,
 		sendCh: make(chan []byte, 64),
+		done:   make(chan struct{}),
 		sub:    ClientSub{Status: true},
 	}
 
@@ -159,17 +174,22 @@ func (h *StreamHub) ServeMuxWS(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		delete(h.clients, client)
 		h.mu.Unlock()
-		close(client.sendCh)
+		client.close()
 		conn.Close()
 		h.reconcileUpstreams()
 	}()
 
-	// Writer goroutine
+	// Writer goroutine (exits cleanly via client.done; sendCh is never closed so concurrent broadcasts cannot panic)
 	go func() {
-		for msg := range client.sendCh {
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+		for {
+			select {
+			case <-client.done:
 				return
+			case msg := <-client.sendCh:
+				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+					return
+				}
 			}
 		}
 	}()

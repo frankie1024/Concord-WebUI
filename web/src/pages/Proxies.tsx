@@ -323,20 +323,37 @@ export const ProxiesPage: React.FC = () => {
       const nowIso = new Date().toISOString();
       // Apply returned delay map directly without refetching the entire /proxies + /providers payload
       if (delays && typeof delays === 'object') {
+        const groupType = (proxiesMap[groupName]?.type || '').toLowerCase();
         telemetryStore.patchProxiesMap((prev) => {
           const next = { ...prev };
           const groupMembers = prev[groupName]?.all || Object.keys(delays);
           for (const member of groupMembers) {
             const existing = next[member];
             if (!existing) continue;
-            const d = typeof delays[member] === 'number' ? delays[member] : 0;
-            next[member] = {
-              ...existing,
-              history: [...(existing.history || []), { time: nowIso, delay: d }],
-            };
+            if (typeof delays[member] === 'number') {
+              next[member] = {
+                ...existing,
+                history: [...(existing.history || []), { time: nowIso, delay: delays[member] }],
+              };
+            } else if (!isProxyGroupType(existing.type)) {
+              // Mark timed-out leaf nodes as 0, but avoid falsely marking nested proxy groups as timed out
+              next[member] = {
+                ...existing,
+                history: [...(existing.history || []), { time: nowIso, delay: 0 }],
+              };
+            }
           }
           return next;
         });
+        // Auto-selecting groups (URLTest/Fallback/Smart) may change `now` after a group delay test
+        if (groupType !== 'selector') {
+          void api
+            .getProxies()
+            .then((res) => {
+              if (res?.proxies) telemetryStore.setProxiesCache(res.proxies);
+            })
+            .catch(() => {});
+        }
       }
       pushToast(`已完成「${groupName}」分组测速`, 'success');
     } catch (err) {

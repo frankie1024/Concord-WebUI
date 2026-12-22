@@ -647,6 +647,7 @@ export const DashboardPage: React.FC = () => {
         pushToast('Concord 内核已停止', 'info');
       } else {
         await api.restartCore();
+        telemetryStore.invalidateProxiesAndRules();
         pushToast('Concord 内核已重启', 'success');
       }
       await refreshCoreState();
@@ -703,6 +704,7 @@ export const DashboardPage: React.FC = () => {
     setRefreshingProfile(true);
     try {
       await api.refreshProfile(coreStatus.activeProfileId);
+      telemetryStore.invalidateProxiesAndRules();
       await refreshCoreState();
       pushToast('已刷新当前远程订阅', 'success');
     } catch (err) {
@@ -759,6 +761,13 @@ export const DashboardPage: React.FC = () => {
       return true;
     });
   }, [cards, connSettings.mode, getWidgetDisabledReason, tunAvailable]);
+
+  // Demand-load Concord recentOutput whenever the coreConsole card is present on Dashboard
+  const coreConsoleVisible = visibleCards.includes('coreConsole');
+  useEffect(() => {
+    if (!coreConsoleVisible || connSettings.mode !== 'managed') return;
+    return telemetryStore.retainCoreOutput();
+  }, [coreConsoleVisible, connSettings.mode]);
 
   const renderWidgetBody = (id: DashboardWidgetId) => {
     switch (id) {

@@ -210,6 +210,8 @@ class TelemetryStore {
   private logFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private logConsumerCount = 0;
   private logConsumerListeners = new Set<() => void>();
+  private coreOutputConsumerCount = 0;
+  private coreOutputConsumerListeners = new Set<() => void>();
 
   // Core update pushed via WS (eliminates 700ms polling!)
   private coreUpdateState: CoreUpdateState | null = null;
@@ -281,6 +283,29 @@ class TelemetryStore {
     this.logConsumerListeners.add(cb);
     return () => {
       this.logConsumerListeners.delete(cb);
+    };
+  };
+
+  // Track whether Dashboard coreConsole widget is mounted so recentOutput is fetched on demand
+  retainCoreOutput = (): (() => void) => {
+    this.coreOutputConsumerCount += 1;
+    if (this.coreOutputConsumerCount === 1) {
+      for (const cb of this.coreOutputConsumerListeners) cb();
+    }
+    return () => {
+      this.coreOutputConsumerCount = Math.max(0, this.coreOutputConsumerCount - 1);
+      if (this.coreOutputConsumerCount === 0) {
+        for (const cb of this.coreOutputConsumerListeners) cb();
+      }
+    };
+  };
+
+  hasCoreOutputConsumers = (): boolean => this.coreOutputConsumerCount > 0;
+
+  onCoreOutputConsumerChange = (cb: () => void): (() => void) => {
+    this.coreOutputConsumerListeners.add(cb);
+    return () => {
+      this.coreOutputConsumerListeners.delete(cb);
     };
   };
 
@@ -710,6 +735,15 @@ class TelemetryStore {
       ...this.pageCache,
       netCheck,
       netCheckFetchedAt: netCheck ? Date.now() : 0,
+    };
+    this.emit('pageCache');
+  }
+
+  invalidateProxiesAndRules(): void {
+    this.pageCache = {
+      ...this.pageCache,
+      proxiesFetchedAt: 0,
+      rulesFetchedAt: 0,
     };
     this.emit('pageCache');
   }

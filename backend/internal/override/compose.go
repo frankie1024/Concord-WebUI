@@ -123,17 +123,18 @@ func BuildCompatScript(userScript, profileName string) string {
 	escapedName, _ := json.Marshal(profileName)
 	return fmt.Sprintf(`// Auto-generated Concord compose script adapter
 const __concordProfileName__ = %s;
-function __concordUserMain__(config) {
+function __concordEntry__(config) {
 "use strict";
 %s
-if (typeof main !== "function") {
+if (typeof main !== "function" || main === __concordAdapter__) {
   throw new Error("JS override script must define function main(config, profileName)");
 }
 return main(config, __concordProfileName__);
 }
-function main(config) {
-  return __concordUserMain__(config);
+function __concordAdapter__(config) {
+  return __concordEntry__(config);
 }
+var main = __concordAdapter__;
 `, string(escapedName), userScript)
 }
 

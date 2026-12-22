@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { ProfileActionMenu } from '../components/profiles/ProfileActionMenu';
 import { useApp } from '../store/appStore';
+import { telemetryStore } from '../store/telemetryStore';
 
 const ProfileEditModal = lazy(() =>
   import('../components/profiles/ProfileEditModal').then((m) => ({ default: m.ProfileEditModal }))
@@ -283,6 +284,9 @@ export const ProfilesPage: React.FC = () => {
     setSubmitting(true);
     try {
       await api.updateProfile(overrideProfile.id, { override });
+      if (overrideProfile.active) {
+        telemetryStore.invalidateProxiesAndRules();
+      }
       pushToast(
         overrideProfile.active ? '扩展覆写已保存并重载内核' : '扩展覆写已保存',
         'success'
@@ -362,6 +366,7 @@ export const ProfilesPage: React.FC = () => {
     setBusyId(id);
     try {
       await api.activateProfile(id);
+      telemetryStore.invalidateProxiesAndRules();
       pushToast('配置已启用并重载 Concord 内核', 'success');
       await Promise.all([loadProfiles(), refreshCoreState()]);
     } catch (err) {
@@ -375,6 +380,7 @@ export const ProfilesPage: React.FC = () => {
     setBusyId(id);
     try {
       await api.refreshProfile(id);
+      telemetryStore.invalidateProxiesAndRules();
       pushToast('订阅已同步更新', 'success');
       await Promise.all([loadProfiles(), refreshCoreState()]);
     } catch (err) {
