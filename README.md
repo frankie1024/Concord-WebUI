@@ -110,7 +110,7 @@ flowchart LR
 
 Multi-arch images (`linux/amd64`, `linux/arm64`) are published simultaneously to **Docker Hub** and **GitHub Container Registry (GHCR)**:
 
-- **Docker Hub**: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.5` and `:concord-vX.Y.Z` are also available)
+- **Docker Hub**: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.6` and `:concord-vX.Y.Z` are also available)
 - **GHCR**: `ghcr.io/frankie1024/concord-webui:latest`
 
 ### Option 1: Docker Compose (Recommended)
@@ -175,10 +175,10 @@ Already running standalone `concord` on a router or low-RAM box and want **0 MB 
 
 Place your existing `config.yaml` at `./config/config.yaml` (mounted to `/data/concord/config.yaml`) before starting. Concord WebUI automatically detects and imports it as the default profile.
 
-### Keeping Concord Core Up to Date
+### Keeping WebUI & Concord Core Up to Date
 
-- **Automated CI Images**: GitHub Actions checks upstream `concord-net/concord` every 2 hours and publishes updated multi-arch images (`docker compose pull && docker compose up -d`, or pair with Watchtower).
-- **In-UI Hot Core Updater**: Open **Settings → Concord Core Update** to update `/data/bin/concord` in place without recreating the container — complete with SHA-256 verification, compatibility checks, rollback, schedules, proxy routing, and custom GitHub mirrors.
+- **Automated CI Images**: GitHub Actions checks upstream `concord-net/concord` every 2 hours and publishes updated multi-arch images (`docker compose pull && docker compose up -d`, or pair with Watchtower). Pulling a newer Docker image automatically takes precedence over older hot-updated bundles.
+- **In-UI Dual Hot Updater**: Open **Settings → General & Updates → Version & Updates** to update both **Concord WebUI itself** (`/data/webui` via Unix in-place `exec` without exiting the container) and the **Concord core** (`/data/bin/concord`) — complete with SHA-256 verification, version switching, rollback, schedules, proxy routing, and custom GitHub mirrors.
 
 ---
 
@@ -193,9 +193,10 @@ Place your existing `config.yaml` at `./config/config.yaml` (mounted to `/data/c
 | `CONCORD_BIN` | `/usr/local/bin/concord` | Path to the bundled Concord binary |
 | `CONCORD_CONTROLLER` | `127.0.0.1:9090` | Concord `external-controller` address (loopback-only by default, proxied via port 5080; set `0.0.0.0:9090` + `CONCORD_SECRET` if external dashboards need direct access) |
 | `CONCORD_SECRET` | _(empty)_ | Optional secret for Concord `external-controller` |
-| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs (also compatible with optional WebUI username/password login saved in `/data/auth.json`; delete `auth.json` and restart to reset forgotten passwords) |
+| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs (also compatible with optional WebUI username/password login under **Settings → Connection & Security**, saved in `/data/auth.json`; delete `auth.json` and restart to reset forgotten passwords) |
 | `AUTO_START` | `true` | Whether to start the Concord core automatically on container boot |
 | `DISABLE_CORE_UPDATER` | `false` | Set to `true` to disable online core update and rollback endpoints |
+| `DISABLE_APP_UPDATER` | `false` | Set to `true` to disable online WebUI self-update and rollback endpoints |
 | `BLOCK_PRIVATE_SUBSCRIPTIONS` | `false` | Set to `true` to block subscription imports from LAN/loopback IPs (keep `false` if using local Sub-Store) |
 | `CONCORD_MEMORY_LIMIT` | _(auto)_ | Optional Concord memory limit (e.g. `256MiB`); auto-enabled only on containers with `≤ 512 MiB` cgroup limit |
 | `CONCORD_MEMORY_WATCHDOG` | _(auto)_ | Force `true` / `false` for Concord's `--memory-watchdog` |

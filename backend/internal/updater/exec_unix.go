@@ -10,10 +10,11 @@ import (
 const selfExecSupported = true
 
 func execProcess(binPath string, argv []string, env []string) error {
-	if len(argv) == 0 {
-		argv = []string{binPath}
+	nextArgv := []string{binPath}
+	if len(argv) > 1 {
+		nextArgv = append(nextArgv, argv[1:]...)
 	}
-	return syscall.Exec(binPath, argv, env)
+	return syscall.Exec(binPath, nextArgv, env)
 }
 
 func makeExecutable(path string) error {

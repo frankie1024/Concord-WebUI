@@ -110,7 +110,7 @@ flowchart LR
 
 镜像同步发布至 **Docker Hub** 与 **GitHub Container Registry (GHCR)**，支持 `linux/amd64` 与 `linux/arm64` 双架构：
 
-- **Docker Hub**：`frankie1024/concord-webui:latest`（也提供如 `:0.1.5`、`:concord-vX.Y.Z` 等版本标签）
+- **Docker Hub**：`frankie1024/concord-webui:latest`（也提供如 `:0.1.6`、`:concord-vX.Y.Z` 等版本标签）
 - **GHCR**：`ghcr.io/frankie1024/concord-webui:latest`
 
 ### 方式一：Docker Compose（推荐）
@@ -175,10 +175,10 @@ docker run -d --name concord-webui --restart unless-stopped \
 
 将已有 `config.yaml` 放入 `./config/config.yaml`（容器内对应 `/data/concord/config.yaml`）后启动容器，服务会自动导入为默认配置。
 
-### 保持 Concord 内核最新
+### 保持 WebUI 与 Concord 内核最新
 
-- **镜像自动升级**：GitHub Actions 每 2 小时自动跟踪上游 `concord-net/concord` 新版本，执行 `docker compose pull && docker compose up -d`（或搭配 Watchtower）即可升级。
-- **面板内一键热更新**：在「设置 → Concord 内核更新」中可直接在线热更新 `/data/bin/concord`、切换历史版本或回滚，无需重建容器（支持 SHA-256 校验、定时更新与自定义 GitHub 镜像加速）。
+- **镜像自动升级**：GitHub Actions 每 2 小时自动跟踪上游 `concord-net/concord` 新版本，执行 `docker compose pull && docker compose up -d`（或搭配 Watchtower）即可升级；拉取新版镜像后会自动优先运行新版内置版本。
+- **面板内双线一键热更新**：在「设置 → 常规与更新 → 版本与更新」中可同时在线热更新 **Concord WebUI 自身**（`/data/webui`，Unix 原地 `exec` 重启，不退出容器）与 **Concord 内核**（`/data/bin/concord`），均支持 SHA-256 完整性校验、历史版本切换、一键回滚、定时更新与自定义 GitHub 镜像加速。
 
 ---
 
@@ -193,9 +193,10 @@ docker run -d --name concord-webui --restart unless-stopped \
 | `CONCORD_BIN` | `/usr/local/bin/concord` | 内置 Concord 二进制路径 |
 | `CONCORD_CONTROLLER` | `127.0.0.1:9090` | Concord `external-controller` 监听地址（默认仅本机回环，由 5080 统一代理；如需外部面板直连 9090，设为 `0.0.0.0:9090` 并务必配置 `CONCORD_SECRET`） |
 | `CONCORD_SECRET` | 空 | Concord `external-controller` 密钥（可选） |
-| `WEB_AUTH_TOKEN` | 空 | WebUI 与管理 API 的 Bearer 访问令牌（同时兼容「设置 → 网页账号与访问安全」中的账密登录，凭据位于 `/data/auth.json`，忘密删除该文件并重启即可重置） |
+| `WEB_AUTH_TOKEN` | 空 | WebUI 与管理 API 的 Bearer 访问令牌（同时兼容「设置 → 连接与安全」中的账密登录，凭据位于 `/data/auth.json`，忘密删除该文件并重启即可重置） |
 | `AUTO_START` | `true` | 容器启动时是否自动拉起 Concord 内核 |
 | `DISABLE_CORE_UPDATER` | `false` | 设为 `true` 可禁用面板内的内核在线更新与回滚接口 |
+| `DISABLE_APP_UPDATER` | `false` | 设为 `true` 可禁用面板内的 WebUI 自身在线热更新与回滚接口 |
 | `BLOCK_PRIVATE_SUBSCRIPTIONS` | `false` | 设为 `true` 禁止订阅导入访问局域网/回环 IP（使用本地 Sub-Store 时保持 `false`） |
 | `CONCORD_MEMORY_LIMIT` | 自动 | 可选手动指定 Concord 内存上限（如 `256MiB`）；仅在容器限额 `≤ 512 MiB` 时自动启用 |
 | `CONCORD_MEMORY_WATCHDOG` | 自动 | 显式 `true` / `false` 控制是否启用 Concord `--memory-watchdog` |
