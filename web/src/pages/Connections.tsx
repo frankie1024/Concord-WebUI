@@ -1,5 +1,8 @@
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownUp,
+  Check,
+  Copy,
   Layers,
   Pause,
   Play,
@@ -18,10 +21,12 @@ import {
   useLiveConnections,
 } from '../store/telemetryStore';
 import type { IndexedClosedConnection, IndexedConnection } from '../types';
+import { copyToClipboard } from '../utils/browser';
 import { formatBytes } from '../utils/format';
 
 type ConnTab = 'active' | 'closed';
 type GroupMode = 'list' | 'host' | 'proxy';
+type ConnSort = 'time' | 'download' | 'upload' | 'total';
 
 interface GroupedRow {
   key: string;
@@ -40,13 +45,22 @@ export const ConnectionsPage: React.FC = () => {
 
   const [tab, setTab] = useState<ConnTab>('active');
   const [groupMode, setGroupMode] = useState<GroupMode>('list');
+  const [sortBy, setSortBy] = useState<ConnSort>('time');
   const [paused, setPaused] = useState(false);
   const [frozenList, setFrozenList] = useState<IndexedConnection[] | null>(null);
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [selectedConn, setSelectedConn] = useState<
     IndexedConnection | IndexedClosedConnection | null
   >(null);
+
+  useEffect(() => {
+    if (!confirmCloseAll) return;
+    const t = setTimeout(() => setConfirmCloseAll(false), 3200);
+    return () => clearTimeout(t);
+  }, [confirmCloseAll]);
 
   const effectiveTab: ConnTab = features.closedConnections ? tab : 'active';
   const effectiveGroupMode: GroupMode = features.connectionGrouping ? groupMode : 'list';
@@ -70,9 +84,14 @@ export const ConnectionsPage: React.FC = () => {
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     const list = q ? sourceList.filter((c) => c._search.includes(q)) : [...sourceList];
-    list.sort((a, b) => b._startTs - a._startTs);
+    list.sort((a, b) => {
+      if (sortBy === 'download') return b.download - a.download || b._startTs - a._startTs;
+      if (sortBy === 'upload') return b.upload - a.upload || b._startTs - a._startTs;
+      if (sortBy === 'total') return b.download + b.upload - (a.download + a.upload);
+      return b._startTs - a._startTs;
+    });
     return list;
-  }, [sourceList, deferredSearch]);
+  }, [sourceList, deferredSearch, sortBy]);
 
   const groupedRows = useMemo<GroupedRow[]>(() => {
     if (effectiveGroupMode === 'list') return [];
@@ -112,12 +131,27 @@ export const ConnectionsPage: React.FC = () => {
   };
 
   const handleCloseAll = async () => {
+    if (!confirmCloseAll) {
+      setConfirmCloseAll(true);
+      return;
+    }
+    setConfirmCloseAll(false);
     try {
       await api.closeAllConnections();
       setSelectedConn(null);
       pushToast('已关闭所有活跃连接', 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '关闭连接失败', 'error');
+    }
+  };
+
+  const handleCopyField = async (key: string, val: string) => {
+    const ok = await copyToClipboard(val);
+    if (ok) {
+      setCopiedField(key);
+      setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 1400);
+    } else {
+      pushToast('复制失败', 'error');
     }
   };
 
@@ -178,14 +212,48 @@ export const ConnectionsPage: React.FC = () => {
             </div>
           )}
 
+          {effectiveGroupMode === 'list' && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-xs">
+              <ArrowDownUp className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as ConnSort)}
+                className="bg-transparent outline-none cursor-pointer"
+              >
+                <option value="time" className="bg-[var(--md-surface)] text-[var(--md-text)]">
+                  最新连接
+                </option>
+                <option value="total" className="bg-[var(--md-surface)] text-[var(--md-text)]">
+                  总流量
+                </option>
+                <option value="download" className="bg-[var(--md-surface)] text-[var(--md-text)]">
+                  下载流量
+                </option>
+                <option value="upload" className="bg-[var(--md-surface)] text-[var(--md-text)]">
+                  上传流量
+                </option>
+              </select>
+            </div>
+          )}
+
           <div className="flex min-w-[190px] items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
-            <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
+            <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)] shrink-0" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="过滤域名、IP、进程、规则..."
               className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="p-0.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shrink-0"
+                title="清空过滤"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -209,10 +277,14 @@ export const ConnectionsPage: React.FC = () => {
 
               <button
                 onClick={() => void handleCloseAll()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-500/12 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full cursor-pointer transition-colors ${
+                  confirmCloseAll
+                    ? 'bg-rose-600 text-white font-semibold'
+                    : 'bg-rose-500/12 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20'
+                }`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                断开全部
+                {confirmCloseAll ? '确认断开全部？' : '断开全部'}
               </button>
             </>
           ) : (
@@ -374,9 +446,28 @@ export const ConnectionsPage: React.FC = () => {
                   ? [['关闭时间', new Date(selectedConn.closedAt).toLocaleString('zh-CN')]]
                   : []),
               ].map(([k, v]) => (
-                <div key={k} className="rounded-2xl bg-[var(--md-surface-low)] px-3.5 py-2.5">
-                  <div className="text-[10px] text-[var(--md-text-muted)]">{k}</div>
-                  <div className="font-mono text-xs mt-0.5 break-all">{v}</div>
+                <div
+                  key={k}
+                  className="rounded-2xl bg-[var(--md-surface-low)] px-3.5 py-2.5 flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] text-[var(--md-text-muted)]">{k}</div>
+                    <div className="font-mono text-xs mt-0.5 break-all">{v}</div>
+                  </div>
+                  {v !== '—' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyField(k, v)}
+                      className="p-1.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer shrink-0"
+                      title={`复制${k}`}
+                    >
+                      {copiedField === k ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

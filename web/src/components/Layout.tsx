@@ -347,7 +347,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   }
                 >
                   <Icon className="w-4 h-4" />
-                  <span>{item.label}</span>
+                  <span className="flex-1 text-left">{item.label}</span>
+                  {item.id === 'settings' &&
+                    connSettings.mode === 'managed' &&
+                    (coreStatus?.coreUpdateAvailable || coreStatus?.appUpdateAvailable) && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                    )}
                 </button>
               );
             })}
@@ -397,7 +402,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] py-1"
         >
           <span
-            className="px-3.5 py-1 rounded-full transition-colors"
+            className="relative px-3.5 py-1 rounded-full transition-colors"
             style={
               isOverflowActive || mobileMoreOpen
                 ? {
@@ -408,6 +413,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             }
           >
             <MoreHorizontal className="w-4 h-4" />
+            {connSettings.mode === 'managed' &&
+              (coreStatus?.coreUpdateAvailable || coreStatus?.appUpdateAvailable) && (
+                <span className="absolute top-0.5 right-2 w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              )}
           </span>
           <span
             className={`text-[10px] font-medium ${

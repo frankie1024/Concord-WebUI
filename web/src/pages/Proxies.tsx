@@ -1,6 +1,8 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   Crosshair,
@@ -9,6 +11,7 @@ import {
   Server,
   SlidersHorizontal,
   WifiOff,
+  X,
   Zap,
 } from 'lucide-react';
 import { useApp } from '../store/appStore';
@@ -102,8 +105,10 @@ export const ProxiesPage: React.FC = () => {
   const [testingNodes, setTestingNodes] = useState<Record<string, boolean>>({});
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
   const [highlightedNode, setHighlightedNode] = useState<string | null>(null);
+  const [highlightedGroup, setHighlightedGroup] = useState<string | null>(null);
 
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const groupRefs = useRef<Record<string, HTMLElement | null>>({});
 
   const loadProxies = useCallback(async () => {
     if (!concordConnected) return;
@@ -161,6 +166,31 @@ export const ProxiesPage: React.FC = () => {
 
     return filtered;
   }, [proxiesMap, concordConfig?.mode]);
+
+  // Honor deep-link focus when navigating from Dashboard proxy group preview
+  useEffect(() => {
+    if (groups.length === 0) return;
+    const target = telemetryStore.consumePendingProxyGroupFocus();
+    if (!target || !groups.some((g) => g.name === target)) return;
+    setExpandedGroups((prev) => ({ ...prev, [target]: true }));
+    setHighlightedGroup(target);
+  }, [groups]);
+
+  // Separate effect ensures background proxy refreshes cannot cancel scroll/clear timers
+  useEffect(() => {
+    if (!highlightedGroup) return;
+    const target = highlightedGroup;
+    const scrollTimer = setTimeout(() => {
+      groupRefs.current[target]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    const clearTimer = setTimeout(() => {
+      setHighlightedGroup((cur) => (cur === target ? null : cur));
+    }, 1600);
+    return () => {
+      clearTimeout(scrollTimer);
+      clearTimeout(clearTimer);
+    };
+  }, [highlightedGroup]);
 
   const getFilteredNodes = useCallback(
     (group: ProxyItem) => {
@@ -382,9 +412,19 @@ export const ProxiesPage: React.FC = () => {
     const nodes = isExpanded ? getFilteredNodes(group) : [];
     const canSelect = group.type.toLowerCase() === 'selector';
     const glyph = extractGroupGlyph(group.name);
+    const activeDelay = group.now ? getLatestDelay(proxiesMap[group.now]?.history) : undefined;
+    const isGroupHighlighted = highlightedGroup === group.name;
 
     return (
-      <section key={group.name} className="fl-group-card p-3.5 sm:p-4">
+      <section
+        key={group.name}
+        ref={(el) => {
+          groupRefs.current[group.name] = el;
+        }}
+        className={`fl-group-card p-3.5 sm:p-4 transition-all ${
+          isGroupHighlighted ? 'ring-2 ring-[var(--md-primary)]' : ''
+        }`}
+      >
         {/* Group Header */}
         <div
           onClick={() => toggleGroup(group.name)}
@@ -440,16 +480,23 @@ export const ProxiesPage: React.FC = () => {
                 className="w-8 h-8 rounded-full bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] flex items-center justify-center text-[var(--md-text)] transition-colors cursor-pointer"
                 title="收起分组"
               >
-                <span className="text-[11px] leading-none">▼</span>
+                <ChevronDown className="w-4 h-4" />
               </button>
             </div>
           ) : (
             <div className="flex items-center gap-2 shrink-0">
+              {activeDelay !== undefined && (
+                <span
+                  className={`text-xs font-semibold tabular-nums ${getPlainLatencyTextClass(activeDelay)}`}
+                >
+                  {activeDelay <= 0 ? '超时' : `${activeDelay} ms`}
+                </span>
+              )}
               <span className="text-xs text-[var(--md-text-muted)] font-medium">
                 {formatProxyTypeLabel(group.type)}
               </span>
-              <span className="w-7 h-7 rounded-full bg-[var(--md-surface-low)] flex items-center justify-center text-[var(--md-text)] text-[10px] leading-none">
-                ▶
+              <span className="w-7 h-7 rounded-full bg-[var(--md-surface-low)] flex items-center justify-center text-[var(--md-text-muted)]">
+                <ChevronRight className="w-4 h-4" />
               </span>
             </div>
           )}
@@ -593,6 +640,16 @@ export const ProxiesPage: React.FC = () => {
               placeholder="搜索策略组或节点..."
               className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="p-0.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shrink-0"
+                title="清空搜索"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
 

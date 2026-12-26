@@ -138,24 +138,24 @@ const WIDGET_CATALOG: WidgetMeta[] = [
     id: 'activeProfile',
     title: '当前配置概览',
     desc: '显示当前配置名称、快捷刷新及策略组、代理和规则数量',
-    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
-    sizeLabel: '小卡',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-4',
+    sizeLabel: '中卡',
     icon: FileCode2,
   },
   {
     id: 'serviceStatus',
     title: '服务状态探测',
     desc: '通过 Concord 代理检测 Google、GitHub、OpenAI 等站点延迟',
-    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
-    sizeLabel: '小卡',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-4',
+    sizeLabel: '中卡',
     icon: Globe2,
   },
   {
     id: 'memoryInfo',
     title: '内存信息',
     desc: '显示内核与 WebUI 服务的内存占用及占比',
-    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-3',
-    sizeLabel: '小卡',
+    spanClass: 'col-span-12 sm:col-span-6 lg:col-span-4',
+    sizeLabel: '中卡',
     icon: Cpu,
   },
   {
@@ -1363,7 +1363,10 @@ export const DashboardPage: React.FC = () => {
                 {proxyGroupsList.slice(0, 6).map((g) => (
                   <button
                     key={g.name}
-                    onClick={() => setPage('proxies')}
+                    onClick={() => {
+                      telemetryStore.setPendingProxyGroupFocus(g.name);
+                      setPage('proxies');
+                    }}
                     className="rounded-2xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer min-w-0"
                   >
                     <span className="w-8 h-8 rounded-xl bg-[var(--md-surface)] flex items-center justify-center text-xs font-semibold text-[var(--md-text-muted)] shrink-0">
@@ -1441,26 +1444,20 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* FlClash App Top Action Strip (Edit / Add Cards / Done) */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="text-xs text-[var(--md-text-muted)]">
-          {editMode ? (
-            <span className="font-medium text-[var(--md-primary)]">
-              编辑模式：拖拽卡片可调整顺序，点右上角 ✕ 可移除，或点击「添加卡片」增减
-            </span>
-          ) : (
-            <span>
-              已显示 {visibleCards.length} 张卡片 · 点击右侧编辑按钮可调整布局
-            </span>
-          )}
-        </div>
+      {/* Compact Top Action Strip */}
+      <div className={`flex items-center gap-3 flex-wrap ${editMode ? 'justify-between' : 'justify-end'}`}>
+        {editMode && (
+          <span className="text-xs font-medium text-[var(--md-primary)]">
+            编辑模式：拖拽卡片可调整顺序，点右上角 ✕ 可移除
+          </span>
+        )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {editMode ? (
             <>
               <button
                 onClick={() => setShowPicker(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer shadow-2xs"
                 style={{ backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }}
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1468,14 +1465,14 @@ export const DashboardPage: React.FC = () => {
               </button>
               <button
                 onClick={resetLayout}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-xs font-medium bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shadow-2xs"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 恢复默认
               </button>
               <button
                 onClick={() => setEditMode(false)}
-                className="w-9 h-9 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                className="w-8 h-8 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white flex items-center justify-center shadow-sm cursor-pointer"
                 title="完成编辑"
               >
                 <Check className="w-4 h-4 stroke-[2.5]" />
@@ -1485,7 +1482,7 @@ export const DashboardPage: React.FC = () => {
             <>
               <button
                 onClick={() => setShowPicker(true)}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-xs font-medium bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer shadow-2xs"
                 title="增减仪表盘功能卡片"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1493,10 +1490,11 @@ export const DashboardPage: React.FC = () => {
               </button>
               <button
                 onClick={() => setEditMode(true)}
-                className="w-9 h-9 rounded-full bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text)] flex items-center justify-center shadow-2xs cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer shadow-2xs"
                 title="编辑仪表盘布局"
               >
-                <Pencil className="w-4 h-4" />
+                <Pencil className="w-3.5 h-3.5" />
+                布局
               </button>
             </>
           )}

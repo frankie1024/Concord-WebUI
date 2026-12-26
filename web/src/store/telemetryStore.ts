@@ -219,6 +219,17 @@ class TelemetryStore {
   // Core & App updates pushed via WS (eliminates 700ms polling!)
   private coreUpdateState: CoreUpdateState | null = null;
   private appUpdateState: AppUpdateState | null = null;
+  private pendingProxyGroupFocus: string | null = null;
+
+  setPendingProxyGroupFocus(groupName: string | null): void {
+    this.pendingProxyGroupFocus = groupName;
+  }
+
+  consumePendingProxyGroupFocus(): string | null {
+    const val = this.pendingProxyGroupFocus;
+    this.pendingProxyGroupFocus = null;
+    return val;
+  }
 
   // Cross-page SWR cache (0ms tab switch, prevents netcheck storms!)
   private pageCache: PageCacheState = {

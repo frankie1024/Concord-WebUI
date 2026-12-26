@@ -1,5 +1,5 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { Clock, Layers, RefreshCw, Search, WifiOff } from 'lucide-react';
+import { ChevronDown, ChevronUp, Clock, Layers, RefreshCw, Search, WifiOff, X } from 'lucide-react';
 import { VirtualList } from '../components/VirtualList';
 import { useApp } from '../store/appStore';
 import { telemetryStore, usePageCache } from '../store/telemetryStore';
@@ -30,6 +30,8 @@ export const RulesPage: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
+  const [policyFilter, setPolicyFilter] = useState<string>('ALL');
+  const [providersExpanded, setProvidersExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
   const [updatingAll, setUpdatingAll] = useState(false);
@@ -75,18 +77,39 @@ export const RulesPage: React.FC = () => {
     }
   }, [concordConnected, loadRules]);
 
-  // Pre-indexed lowercase search + virtualized list (renders 50,000+ rules smoothly with zero 500-row cap!)
+  const topPolicies = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (let i = 0; i < rules.length; i++) {
+      const p = rules[i].proxy;
+      if (p) counts.set(p, (counts.get(p) || 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([name]) => name);
+  }, [rules]);
+
+  // Reset stale policy filter if rules change (e.g. after switching profiles)
+  useEffect(() => {
+    if (policyFilter !== 'ALL' && topPolicies.length > 0 && !topPolicies.includes(policyFilter)) {
+      setPolicyFilter('ALL');
+    }
+  }, [policyFilter, topPolicies]);
+
+  // Pre-indexed lowercase search + optional policy filter + virtualized list
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    if (!q) return rules;
+    const filterPolicy = policyFilter !== 'ALL';
+    if (!q && !filterPolicy) return rules;
     const out = [];
     for (let i = 0; i < rules.length; i++) {
-      if (rules[i]._search.includes(q)) {
-        out.push(rules[i]);
-      }
+      const r = rules[i];
+      if (filterPolicy && r.proxy !== policyFilter) continue;
+      if (q && !r._search.includes(q)) continue;
+      out.push(r);
     }
     return out;
-  }, [rules, deferredSearch]);
+  }, [rules, deferredSearch, policyFilter]);
 
   const handleUpdateProvider = async (name: string) => {
     setUpdatingProvider(name);
@@ -194,12 +217,27 @@ export const RulesPage: React.FC = () => {
   return (
     <div className="space-y-4">
       {providers.length > 0 && (
-        <section className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <h3 className="text-sm font-semibold flex items-center gap-2">
+        <section className="md-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => providers.length > 3 && setProvidersExpanded((v) => !v)}
+              className={`text-sm font-semibold flex items-center gap-2 ${
+                providers.length > 3 ? 'cursor-pointer hover:text-[var(--md-primary)]' : ''
+              }`}
+            >
               <Layers className="w-4 h-4 text-[var(--md-primary)]" />
-              规则集合（Rule Providers）
-            </h3>
+              <span>规则集合</span>
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--md-surface-low)] text-[var(--md-text-muted)] tabular-nums">
+                {providers.length}
+              </span>
+              {providers.length > 3 &&
+                (providersExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
+                ))}
+            </button>
 
             <div className="flex flex-wrap items-center gap-2">
               <div
@@ -212,7 +250,7 @@ export const RulesPage: React.FC = () => {
                         borderColor: 'color-mix(in srgb, var(--md-primary) 35%, transparent)',
                       }
                     : {
-                        backgroundColor: 'var(--md-surface)',
+                        backgroundColor: 'var(--md-surface-low)',
                         borderColor: 'var(--md-outline-variant)',
                       }
                 }
@@ -268,7 +306,7 @@ export const RulesPage: React.FC = () => {
                 type="button"
                 onClick={() => void handleUpdateAllProviders()}
                 disabled={updatingAll || updatingProvider !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] text-[var(--md-text)] transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] text-[var(--md-text)] transition-colors cursor-pointer disabled:opacity-50"
                 title="立即更新全部规则集"
               >
                 <RefreshCw
@@ -280,61 +318,115 @@ export const RulesPage: React.FC = () => {
                     : '全部更新'}
                 </span>
               </button>
+
+              {providers.length > 3 && (
+                <button
+                  type="button"
+                  onClick={() => setProvidersExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer"
+                >
+                  {providersExpanded ? '收起' : `展开 (${providers.length})`}
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {providers.map((p) => {
-              const isSpinning = updatingProvider === p.name || Boolean(updatingBatchMap[p.name]);
-              return (
-                <div key={p.name} className="md-card p-4 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold truncate">{p.name}</div>
-                    <div className="text-[11px] text-[var(--md-text-muted)] mt-0.5">
-                      {p.behavior} · {p.ruleCount} 条
-                      {p.updatedAt ? ` · ${formatRelativeTime(p.updatedAt)}` : ''}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => void handleUpdateProvider(p.name)}
-                    disabled={updatingAll || updatingProvider === p.name}
-                    className="p-2 rounded-full bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] cursor-pointer shrink-0 disabled:opacity-50"
-                    title="更新规则集"
+          {(providers.length <= 3 || providersExpanded) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {providers.map((p) => {
+                const isSpinning = updatingProvider === p.name || Boolean(updatingBatchMap[p.name]);
+                return (
+                  <div
+                    key={p.name}
+                    className="rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] px-3.5 py-2.5 flex items-center justify-between gap-2"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isSpinning ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{p.name}</div>
+                      <div className="text-[11px] text-[var(--md-text-muted)] mt-0.5 truncate">
+                        {p.behavior} · {p.ruleCount} 条
+                        {p.updatedAt ? ` · ${formatRelativeTime(p.updatedAt)}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => void handleUpdateProvider(p.name)}
+                      disabled={updatingAll || updatingProvider === p.name}
+                      className="p-1.5 rounded-full bg-[var(--md-surface)] hover:bg-[var(--md-surface-high)] cursor-pointer shrink-0 disabled:opacity-50"
+                      title="更新规则集"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isSpinning ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
-      <div className="md-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-1 min-w-[200px] max-w-md items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
-          <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索规则类型、域名或目标策略..."
-            className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
-          />
+      <div className="md-card p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-1 min-w-[200px] max-w-md items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
+            <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)] shrink-0" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索规则类型、域名或目标策略..."
+              className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="p-0.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shrink-0"
+                title="清空搜索"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5 text-xs text-[var(--md-text-muted)]">
+            <span className="tabular-nums">
+              {deferredSearch.trim() || policyFilter !== 'ALL'
+                ? `匹配 ${filtered.length} / 共 ${rules.length} 条规则`
+                : `共 ${rules.length} 条规则`}
+            </span>
+            <button
+              onClick={() => void loadRules()}
+              disabled={loading}
+              className="p-2 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer"
+              title="刷新规则"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2.5 text-xs text-[var(--md-text-muted)]">
-          <span className="tabular-nums">
-            {deferredSearch.trim()
-              ? `匹配 ${filtered.length} / 共 ${rules.length} 条规则`
-              : `共 ${rules.length} 条规则`}
-          </span>
-          <button
-            onClick={() => void loadRules()}
-            disabled={loading}
-            className="p-2 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-[var(--md-surface-high)] cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+        {topPolicies.length > 1 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {['ALL', ...topPolicies].map((p) => {
+              const active = policyFilter === p;
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPolicyFilter(p)}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors"
+                  style={
+                    active
+                      ? { backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }
+                      : {
+                          backgroundColor: 'var(--md-surface-low)',
+                          color: 'var(--md-text-muted)',
+                        }
+                  }
+                >
+                  {p === 'ALL' ? '全部策略' : p}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="md-card overflow-hidden">

@@ -1,13 +1,15 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { Info, Pause, Play, RefreshCw, Search, Trash2, WifiOff } from 'lucide-react';
+import { Check, Copy, Info, Pause, Play, RefreshCw, Search, Trash2, WifiOff, X } from 'lucide-react';
 import { VirtualList } from '../components/VirtualList';
 import { useApp } from '../store/appStore';
 import { telemetryStore, useLogsState } from '../store/telemetryStore';
+import type { LogEntry } from '../types';
+import { copyToClipboard } from '../utils/browser';
 
 const LEVELS = ['all', 'debug', 'info', 'warning', 'error'] as const;
 
 export const LogsPage: React.FC = () => {
-  const { connSettings, concordConnected, concordConfig, reloadRecentLogs } = useApp();
+  const { connSettings, concordConnected, concordConfig, reloadRecentLogs, setPage, pushToast } = useApp();
   const { items: logs, paused: logsPaused, status: logStreamStatus, level: logStreamLevel } =
     useLogsState();
 
@@ -15,6 +17,8 @@ export const LogsPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [reloadingHistory, setReloadingHistory] = useState(false);
+  const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null);
+  const [copiedLog, setCopiedLog] = useState(false);
 
   // On-demand log stream retention: ONLY subscribe to /logs while LogsPage is mounted!
   useEffect(() => {
@@ -106,13 +110,23 @@ export const LogsPage: React.FC = () => {
         </div>
 
         <div className="flex flex-1 min-w-[180px] max-w-sm items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">
-          <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
+          <Search className="w-3.5 h-3.5 text-[var(--md-text-muted)] shrink-0" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="过滤日志内容..."
             className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--md-text-muted)]"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="p-0.5 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer shrink-0"
+              title="清空过滤"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -159,7 +173,10 @@ export const LogsPage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => telemetryStore.clearLogs()}
+            onClick={() => {
+              telemetryStore.clearLogs();
+              setSelectedLog(null);
+            }}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -179,13 +196,80 @@ export const LogsPage: React.FC = () => {
         </div>
       )}
 
+      {selectedLog && (
+        <div className="rounded-2xl px-4 py-3 bg-[var(--md-surface)] border border-[var(--md-primary)]/40 shadow-xs space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] text-[var(--md-text-muted)] tabular-nums">
+                {selectedLog.time}
+              </span>
+              <span
+                className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-md ${badgeStyle(
+                  selectedLog.type
+                )}`}
+              >
+                {selectedLog.type}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = `[${selectedLog.time}] [${selectedLog.type.toUpperCase()}] ${selectedLog.payload}`;
+                  void copyToClipboard(text).then((ok) => {
+                    if (ok) {
+                      setCopiedLog(true);
+                      setTimeout(() => setCopiedLog(false), 1400);
+                    } else {
+                      pushToast('复制失败', 'error');
+                    }
+                  });
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer"
+              >
+                {copiedLog ? (
+                  <Check className="w-3 h-3 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                {copiedLog ? '已复制' : '复制'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedLog(null)}
+                className="p-1 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer"
+                title="关闭详情"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <pre className="font-mono text-xs whitespace-pre-wrap break-all leading-relaxed text-[var(--md-text)]">
+            {selectedLog.payload}
+          </pre>
+        </div>
+      )}
+
       <div className="md-card p-3 font-mono text-xs">
         {filtered.length === 0 ? (
           <div className="p-8 text-center font-sans text-sm text-[var(--md-text-muted)] space-y-2">
             {logs.length > 0 ? (
               <p>当前筛选条件下无匹配日志（共已缓冲 {logs.length} 条）</p>
             ) : isSilent && levelFilter !== 'debug' ? (
-              <p>当前内核日志级别为 silent（静默），请在「设置 → Concord 运行时调节」调整为 info 或切换到 DEBUG 查看</p>
+              <div className="space-y-2.5">
+                <p>当前内核日志级别为 silent（静默），请在「设置 → 连接与安全」调整为 info 或切换到 DEBUG 查看</p>
+                <button
+                  type="button"
+                  onClick={() => setPage('settings')}
+                  className="px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--md-primary-container)',
+                    color: 'var(--md-on-primary-container)',
+                  }}
+                >
+                  前往设置
+                </button>
+              </div>
             ) : (
               <p>
                 {logStreamStatus === 'connected'
@@ -200,23 +284,33 @@ export const LogsPage: React.FC = () => {
             itemHeight={34}
             maxHeight="66vh"
             getKey={(entry) => entry.id}
-            renderItem={(entry) => (
-              <div className="h-full flex items-center gap-2.5 px-3 rounded-xl hover:bg-[var(--md-surface-low)] overflow-hidden">
-                <span className="text-[11px] text-[var(--md-text-muted)] tabular-nums shrink-0">
-                  {entry.time}
-                </span>
-                <span
-                  className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-md shrink-0 ${badgeStyle(
-                    entry.type
-                  )}`}
+            renderItem={(entry) => {
+              const isSelected = selectedLog?.id === entry.id;
+              return (
+                <div
+                  onClick={() => setSelectedLog((cur) => (cur?.id === entry.id ? null : entry))}
+                  className={`h-full flex items-center gap-2.5 px-3 rounded-xl cursor-pointer overflow-hidden transition-colors ${
+                    isSelected
+                      ? 'bg-[var(--md-primary-container)]/40'
+                      : 'hover:bg-[var(--md-surface-low)]'
+                  }`}
                 >
-                  {entry.type}
-                </span>
-                <span className="truncate" title={entry.payload}>
-                  {entry.payload}
-                </span>
-              </div>
-            )}
+                  <span className="text-[11px] text-[var(--md-text-muted)] tabular-nums shrink-0">
+                    {entry.time}
+                  </span>
+                  <span
+                    className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-md shrink-0 ${badgeStyle(
+                      entry.type
+                    )}`}
+                  >
+                    {entry.type}
+                  </span>
+                  <span className="truncate" title={entry.payload}>
+                    {entry.payload}
+                  </span>
+                </div>
+              );
+            }}
           />
         )}
       </div>

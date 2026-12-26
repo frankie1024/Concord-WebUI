@@ -3,6 +3,8 @@ import {
   Check,
   Code2,
   Copy,
+  Eye,
+  EyeOff,
   FilePlus2,
   FileUp,
   Link2,
@@ -10,6 +12,7 @@ import {
   Puzzle,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import { ProfileActionMenu } from '../components/profiles/ProfileActionMenu';
@@ -59,6 +62,19 @@ function getOverrideSummary(override?: ProfileOverride): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+function maskSubscriptionUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const maskedPath = u.pathname
+      .split('/')
+      .map((seg) => (seg.length >= 20 ? `${seg.slice(0, 4)}•••${seg.slice(-4)}` : seg))
+      .join('/');
+    return `${u.origin}${maskedPath}${u.search ? '?•••' : ''}`;
+  } catch {
+    return raw.length > 36 ? `${raw.slice(0, 20)}•••${raw.slice(-8)}` : raw;
+  }
+}
+
 export const ProfilesPage: React.FC = () => {
   const {
     api,
@@ -104,6 +120,8 @@ export const ProfilesPage: React.FC = () => {
   const [editingMetaProfile, setEditingMetaProfile] = useState<ProfileMeta | null>(null);
   const [overrideProfile, setOverrideProfile] = useState<ProfileMeta | null>(null);
   const [qrProfile, setQrProfile] = useState<ProfileMeta | null>(null);
+  const [deletingProfile, setDeletingProfile] = useState<ProfileMeta | null>(null);
+  const [revealedUrls, setRevealedUrls] = useState<Record<string, boolean>>({});
   const [runtimeView, setRuntimeView] = useState<{
     data: ProfileRuntimeResponse;
     isPreview: boolean;
@@ -409,12 +427,18 @@ export const ProfilesPage: React.FC = () => {
     pushToast(`已同步 ${okCount}/${remoteList.length} 个远程订阅`, okCount > 0 ? 'success' : 'error');
   };
 
-  const handleDelete = async (profile: ProfileMeta) => {
-    if (!window.confirm(`确定删除配置「${profile.name}」吗？`)) return;
-    setBusyId(profile.id);
+  const handleDelete = (profile: ProfileMeta) => {
+    setDeletingProfile(profile);
+  };
+
+  const confirmDelete = async () => {
+    if (!deletingProfile) return;
+    const target = deletingProfile;
+    setDeletingProfile(null);
+    setBusyId(target.id);
     try {
-      await api.deleteProfile(profile.id);
-      pushToast('配置已删除', 'info');
+      await api.deleteProfile(target.id);
+      pushToast(`已删除配置「${target.name}」`, 'info');
       await loadProfiles();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '删除失败', 'error');
@@ -439,10 +463,8 @@ export const ProfilesPage: React.FC = () => {
     <div className="space-y-4">
       {/* Header Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-xs text-[var(--md-text-muted)]">
-            支持订阅导入、扩展覆写（规则 / YAML / 脚本）、运行时配置查看、二维码分享和 <code className="font-mono">concord -t</code> 校验
-          </p>
+        <div className="text-xs text-[var(--md-text-muted)] tabular-nums">
+          共 {profiles.length} 个配置
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {profiles.filter((p) => p.type === 'url').length > 1 && (
@@ -594,18 +616,37 @@ export const ProfilesPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Subscription URL pill with quick copy */}
+                  {/* Subscription URL pill with privacy mask & quick copy */}
                   {profile.url && (
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="flex items-center gap-2 text-[11px] text-[var(--md-text-muted)] bg-[var(--md-surface-low)] rounded-xl px-3 py-1.5"
+                      className="flex items-center gap-1.5 text-[11px] text-[var(--md-text-muted)] bg-[var(--md-surface-low)] rounded-xl px-3 py-1.5"
                     >
-                      <span className="truncate font-mono flex-1">{profile.url}</span>
+                      <span className="truncate font-mono flex-1">
+                        {revealedUrls[profile.id] ? profile.url : maskSubscriptionUrl(profile.url)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedUrls((prev) => ({
+                            ...prev,
+                            [profile.id]: !prev[profile.id],
+                          }))
+                        }
+                        className="p-1 rounded-lg hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer shrink-0"
+                        title={revealedUrls[profile.id] ? '隐藏订阅参数' : '显示完整订阅链接'}
+                      >
+                        {revealedUrls[profile.id] ? (
+                          <EyeOff className="w-3 h-3" />
+                        ) : (
+                          <Eye className="w-3 h-3" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleCopyLink(profile)}
                         className="p-1 rounded-lg hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] hover:text-[var(--md-text)] cursor-pointer shrink-0"
-                        title="复制订阅链接"
+                        title="复制完整订阅链接"
                       >
                         <Copy className="w-3 h-3" />
                       </button>
@@ -944,6 +985,47 @@ export const ProfilesPage: React.FC = () => {
               onChange={(next) => setEditorState({ ...editorState, content: next })}
               placeholder="# 在此编辑 Clash / Concord YAML 配置"
             />
+          </div>
+        </div>
+      )}
+
+      {/* Material You Delete Confirmation Modal */}
+      {deletingProfile && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setDeletingProfile(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-[26px] bg-[var(--md-surface)] border border-[var(--md-outline-variant)] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold">删除配置</h3>
+                <p className="text-xs text-[var(--md-text-muted)] mt-1 leading-relaxed">
+                  确定永久删除配置「<span className="font-semibold text-[var(--md-text)]">{deletingProfile.name}</span>」吗？此操作无法撤销。
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingProfile(null)}
+                className="px-4 py-1.5 rounded-full text-xs font-medium bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmDelete()}
+                className="px-4 py-1.5 rounded-full text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+              >
+                确认删除
+              </button>
+            </div>
           </div>
         </div>
       )}
