@@ -9,11 +9,11 @@ An ultra-lightweight Alpine Docker image (~50 MB) and Material You WebUI built f
 - **Ultra-Lightweight Architecture (Alpine + Go Control Plane + Concord `musl` Core)**:
   - Ships official `linux-musl` Concord binaries (`linux/amd64` and `linux/arm64`) with a static Go control plane and native sub-millisecond `healthcheck`, shrinking total image size to ~50 MB and control-plane RSS to ~8–12 MB.
   - **Adaptive Hardware Tuning**: Automatically detects container cgroup memory & CPU limits — on tight low-spec hosts (≤ 512 MiB RAM), automatically enables Concord's `--memory-watchdog` / `--memory-limit` and low-RSS jemalloc to prevent OOM; on capable multi-core hosts (> 2 CPUs & > 1 GiB/unlimited), runs completely unconstrained with full jemalloc thread-cache throughput.
-  - **Native Upstream `compose` & Zero-Downtime `SIGHUP` Reload**: Delegates Rule / YAML / JS (`main(config, profileName)`) profile overrides to Concord's native Rust `compose` + built-in QuickJS engine and hot-reloads via `SIGHUP` (with `PUT /configs` & restart fallback) without dropping active proxy traffic.
+  - **Native Upstream `compose` & Transactional `SIGHUP` Reload**: Delegates Rule / YAML / JS (`main(config, profileName)`) profile overrides to Concord's native Rust `compose` + built-in QuickJS engine, validates candidate configs with `concord -t` before overwriting disk snapshots (preserving the last working snapshot on failed subscription refreshes), and hot-reloads via `SIGHUP` with automatic rollback.
 - **High-Performance FlClash Material You WebUI**:
   - 6 Material You seed colors, Light/Dark/System theme modes, and responsive desktop sidebar + mobile bottom navigation.
-  - Fine-grained reactive telemetry store, single multiplexed `/api/stream` WebSocket with server-side Delta connection encoding, virtual scrolling for 50,000+ rules and thousands of connections, on-demand `/logs` streaming, route/modal code splitting, and pre-compressed Brotli/Gzip static assets.
-  - **Dashboard / Proxies / Profiles / Connections / Rules / DNS Diagnostics / Logs / Settings**: Customizable modular dashboard, 2-column collapsible proxy cards, subscription import/auto-update/overrides/QR share, live & closed connection history, DNS diagnostics, Docker TUN capability detection, and online Concord core updater with SHA-256 verification and automatic rollback.
+  - Fine-grained reactive telemetry store, single multiplexed `/api/stream` WebSocket with server-side Delta connection encoding, virtual scrolling for 50,000+ rules and thousands of connections, on-demand `/logs` streaming, zero-dependency YAML syntax-highlighting editor, route/modal code splitting, and pre-compressed Brotli/Gzip static assets.
+  - **Dashboard / Proxies / Profiles / Connections / Rules / DNS Diagnostics / Logs / Settings**: Customizable modular dashboard, 2-column collapsible proxy cards, subscription import/auto-update/overrides/QR share, live & closed connection history, HTTPS multi-source exit IP & real HTTP site probing, DNS diagnostics, Docker TUN & proxy env copy, optional WebUI username/password login (`/data/auth.json`, compatible with `WEB_AUTH_TOKEN`), and online Concord core updater with SHA-256 verification and automatic rollback.
 - **Zero-Backend Static `external-ui` Mode**:
   - Each release also publishes `concord-webui-static.tar.gz` (~152 KB), which can be extracted directly into Concord's `external-ui` directory for **0 extra processes and 0 MB extra RAM** on ultra-low-spec routers/embedded devices.
 
@@ -21,7 +21,7 @@ An ultra-lightweight Alpine Docker image (~50 MB) and Material You WebUI built f
 
 Multi-arch images (`linux/amd64`, `linux/arm64`) are published simultaneously to **Docker Hub** and **GitHub Container Registry (GHCR)**:
 
-- Docker Hub: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.4` are also available)
+- Docker Hub: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.5` are also available)
 - GHCR: `ghcr.io/frankie1024/concord-webui:latest`
 
 ```yaml
@@ -98,7 +98,7 @@ Place your existing `config.yaml` at `./config/config.yaml` (mounted to `/data/c
 | `CONCORD_BIN` | `/usr/local/bin/concord` | Path to the bundled Concord binary |
 | `CONCORD_CONTROLLER` | `127.0.0.1:9090` | Concord `external-controller` address (loopback-only by default, proxied via port 5080; set `0.0.0.0:9090` + `CONCORD_SECRET` if external dashboards need direct access) |
 | `CONCORD_SECRET` | _(empty)_ | Optional secret for Concord `external-controller` |
-| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs (strongly recommended on public/untrusted networks) |
+| `WEB_AUTH_TOKEN` | _(empty)_ | Optional Bearer access token for the WebUI and management APIs (also compatible with optional WebUI username/password login saved in `/data/auth.json`; delete `auth.json` and restart to reset forgotten web passwords) |
 | `AUTO_START` | `true` | Whether to start the Concord core automatically on container boot |
 | `DISABLE_CORE_UPDATER` | `false` | Set to `true` to disable online core update and rollback endpoints |
 | `BLOCK_PRIVATE_SUBSCRIPTIONS` | `false` | Set to `true` to block subscription imports from LAN/loopback IPs (keep `false` if using local Sub-Store) |

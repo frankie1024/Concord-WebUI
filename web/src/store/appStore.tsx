@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { ApiClient } from '../api/client';
 import type {
+  AuthStatus,
   ConcordConfig,
   ConcordVersion,
   ConnectionSettings,
@@ -48,6 +49,11 @@ interface AppContextValue {
   setLatencyConfig: (next: LatencyTestConfig) => void;
   serverSettings: ServerSettings | null;
   updateServerSettings: (patch: Partial<ServerSettings>) => Promise<void>;
+  authStatus: AuthStatus | null;
+  authPending: boolean;
+  authLocked: boolean;
+  refreshAuthStatus: () => Promise<AuthStatus | null>;
+  logoutWebAuth: () => Promise<void>;
   api: ApiClient;
   coreStatus: CoreStatus | null;
   concordVersion: ConcordVersion | null;
@@ -181,6 +187,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }));
 
   const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authChecked, setAuthChecked] = useState<boolean>(
+    () => STATIC_UI_BUILD || connSettings.mode !== 'managed'
+  );
   const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
   const [concordVersion, setConcordVersion] = useState<ConcordVersion | null>(null);
   const [concordConfig, setConcordConfig] = useState<ConcordConfig | null>(null);
@@ -342,8 +352,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => media.removeEventListener('change', applyDark);
   }, [theme, seedColor]);
 
+  const authPending =
+    connSettings.mode === 'managed' && !isStaticExternalUi && !authChecked;
+
+  const authLocked =
+    connSettings.mode === 'managed' &&
+    !isStaticExternalUi &&
+    Boolean(authStatus?.authRequired && !authStatus?.authenticated);
+
+  const authBlocked = authPending || authLocked;
+
+  const refreshAuthStatus = useCallback(async (): Promise<AuthStatus | null> => {
+    if (connSettings.mode !== 'managed' || isStaticExternalUi) {
+      setAuthStatus(null);
+      setAuthChecked(true);
+      return null;
+    }
+    try {
+      const st = await api.getAuthStatus();
+      setAuthStatus(st);
+      setAuthChecked(true);
+      return st;
+    } catch {
+      setAuthChecked(true);
+      return null;
+    }
+  }, [api, connSettings.mode, isStaticExternalUi]);
+
+  const logoutWebAuth = useCallback(async () => {
+    try {
+      await api.logoutWebAuth();
+    } catch {
+      // ignore
+    }
+    telemetryStore.clearPageCache();
+    setCoreStatus(null);
+    setServerSettings(null);
+    setConcordConnected(false);
+    if (connSettings.webAuthToken) {
+      setConnSettings({ ...connSettings, webAuthToken: '' });
+    } else {
+      await refreshAuthStatus();
+    }
+    pushToast('已退出登录', 'info');
+  }, [api, connSettings, pushToast, refreshAuthStatus, setConnSettings]);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
+
   const reloadRecentLogs = useCallback(async () => {
-    if (connSettings.mode !== 'managed') return;
+    if (connSettings.mode !== 'managed' || authBlocked) return;
     try {
       const res = await api.getRecentCoreLogs(300);
       recentLogsLoadedRef.current = true;
@@ -351,9 +410,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore if managed backend is unreachable
     }
-  }, [api, connSettings.mode]);
+  }, [api, authBlocked, connSettings.mode]);
 
   const refreshCoreState = useCallback(async () => {
+    if (authBlocked) {
+      setCoreStatus(null);
+      setServerSettings(null);
+      setConcordConnected(false);
+      return;
+    }
     if (connSettings.mode === 'managed') {
       try {
         const [status, srvSettings] = await Promise.all([
@@ -380,7 +445,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       setConcordConnected(false);
     }
-  }, [api, connSettings.mode, coreOutputActive, features.showCoreConsole]);
+  }, [api, authBlocked, connSettings.mode, coreOutputActive, features.showCoreConsole]);
 
   const updateConcordConfig = useCallback(
     async (patch: Partial<ConcordConfig>) => {
@@ -501,7 +566,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [sendMuxSubscription]);
 
   useEffect(() => {
-    if (connSettings.mode !== 'managed') {
+    if (connSettings.mode !== 'managed' || authBlocked) {
       muxConnectedRef.current = false;
       setMuxFallbackActive(false);
       return;
@@ -653,9 +718,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         muxWsRef.current = null;
       }
     };
-    // Intentionally only reconnect when api or mode changes; subscription updates use sendMuxSubscription()
+    // Intentionally only reconnect when api, auth state, or mode changes; subscription updates use sendMuxSubscription()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, connSettings.mode]);
+  }, [api, authBlocked, connSettings.mode]);
 
   // =========================================================================
   // DIRECT / REMOTE / FALLBACK WEBSOCKETS (Remote mode or legacy server)
@@ -835,6 +900,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLatencyConfig,
       serverSettings,
       updateServerSettings,
+      authStatus,
+      authPending,
+      authLocked,
+      refreshAuthStatus,
+      logoutWebAuth,
       api,
       coreStatus,
       concordVersion,
@@ -862,6 +932,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLatencyConfig,
       serverSettings,
       updateServerSettings,
+      authStatus,
+      authPending,
+      authLocked,
+      refreshAuthStatus,
+      logoutWebAuth,
       api,
       coreStatus,
       concordVersion,

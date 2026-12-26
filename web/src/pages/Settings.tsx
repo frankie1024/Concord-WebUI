@@ -14,6 +14,7 @@ import {
   Sliders,
   Sparkles,
 } from 'lucide-react';
+import { AccountSecurityCard } from '../components/AccountSecurityCard';
 import { CoreUpdateCard } from '../components/CoreUpdateCard';
 import { DEFAULT_FEATURES, useApp } from '../store/appStore';
 import type { ConnectionMode, FeatureFlags, SeedColor, ThemeMode } from '../types';
@@ -176,7 +177,21 @@ export const SettingsPage: React.FC = () => {
   }, [connSettings.mode, connSettings.remoteUrl, connSettings.remoteSecret, connSettings.webAuthToken]);
 
   const [logLevel, setLogLevel] = useState(concordConfig?.['log-level'] || 'info');
-  const [activeTipId, setActiveTipId] = useState<string>('ports');
+  const [activeTipId, setActiveTipId] = useState<string>('proxyEnv');
+
+  const proxyHost = coreStatus?.lanIp || (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1') || '127.0.0.1';
+  const proxyPort = concordConfig?.['mixed-port'] || 7890;
+  const dockerProxyEnvTip: DockerYamlTip = {
+    id: 'proxyEnv',
+    title: '其他容器代理环境变量 (HTTP_PROXY / HTTPS_PROXY)',
+    summary:
+      '将以下环境变量复制到其他 Docker 容器（如下载器、媒体库、AI 工具）的 compose 或 CLI 配置中，即可让容器通过当前 Concord 混合端口走代理，同时绕过局域网地址。',
+    snippetLabel: `docker-compose.yml / .env（${proxyHost}:${proxyPort}）`,
+    snippet: `HTTP_PROXY=http://${proxyHost}:${proxyPort}
+HTTPS_PROXY=http://${proxyHost}:${proxyPort}
+NO_PROXY=localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`,
+  };
+  const allDockerTips: DockerYamlTip[] = [dockerProxyEnvTip, ...DOCKER_YAML_TIPS];
 
   const [latencyUrlDraft, setLatencyUrlDraft] = useState(latencyConfig.url);
   const [latencyTimeoutDraft, setLatencyTimeoutDraft] = useState(String(latencyConfig.timeout));
@@ -245,6 +260,9 @@ export const SettingsPage: React.FC = () => {
     <div className="space-y-4 max-w-4xl">
       {/* Concord Core Update System (Managed Mode) */}
       <CoreUpdateCard />
+
+      {/* Optional Web Username/Password Security (Compatible with WEB_AUTH_TOKEN) */}
+      <AccountSecurityCard />
 
       {/* Independent Feature Module Toggles */}
       <section className="md-card p-5 space-y-4">
@@ -651,7 +669,7 @@ export const SettingsPage: React.FC = () => {
 
         {/* Topic Pills + Snippet Viewer */}
         <div className="flex flex-wrap gap-1.5">
-          {DOCKER_YAML_TIPS.map((tip) => {
+          {allDockerTips.map((tip) => {
             const active = activeTipId === tip.id;
             return (
               <button
@@ -675,7 +693,7 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         {(() => {
-          const tip = DOCKER_YAML_TIPS.find((t) => t.id === activeTipId) || DOCKER_YAML_TIPS[0];
+          const tip = allDockerTips.find((t) => t.id === activeTipId) || allDockerTips[0];
           return (
             <div className="rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] p-4 space-y-3">
               <div className="space-y-1">

@@ -265,6 +265,18 @@ func (s *Store) tickProfilesAutoUpdate() {
 				continue
 			}
 		}
+		// Avoid hammering broken upstream subscriptions every 5 minutes on consecutive failures.
+		if p.LastRefreshStatus == "error" && p.LastRefreshAt != "" {
+			if lastErrTs, err := time.Parse(time.RFC3339, p.LastRefreshAt); err == nil {
+				backoff := 30 * time.Minute
+				if d := time.Duration(intervalMin) * time.Minute; d < backoff {
+					backoff = d
+				}
+				if now.Sub(lastErrTs) < backoff {
+					continue
+				}
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		_, err := s.profiles.Refresh(ctx, p.ID)
 		cancel()

@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ProfileActionMenu } from '../components/profiles/ProfileActionMenu';
+import { YamlEditor } from '../components/YamlEditor';
 import { useApp } from '../store/appStore';
 import { telemetryStore } from '../store/telemetryStore';
 
@@ -611,6 +612,25 @@ export const ProfilesPage: React.FC = () => {
                     </div>
                   )}
 
+                  {/* Last Refresh Error Banner (retains previous working snapshot) */}
+                  {profile.lastRefreshStatus === 'error' && profile.lastRefreshError && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300 space-y-0.5"
+                      title={profile.lastRefreshError}
+                    >
+                      <div className="font-semibold flex items-center justify-between gap-2">
+                        <span>上次同步失败（已保留旧快照）</span>
+                        {profile.lastRefreshAt && (
+                          <span className="text-[10px] opacity-80 shrink-0">
+                            {formatRelativeTime(profile.lastRefreshAt)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate opacity-90">{profile.lastRefreshError}</div>
+                    </div>
+                  )}
+
                   {/* Traffic Progress */}
                   {sub && sub.total > 0 && (
                     <div className="space-y-1 pt-0.5">
@@ -918,11 +938,11 @@ export const ProfilesPage: React.FC = () => {
               </div>
             )}
 
-            <textarea
+            <YamlEditor
+              title="config.yaml"
               value={editorState.content}
-              onChange={(e) => setEditorState({ ...editorState, content: e.target.value })}
-              spellCheck={false}
-              className="flex-1 w-full rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] p-4 font-mono text-xs leading-relaxed outline-none resize-none focus:border-[var(--md-primary)]"
+              onChange={(next) => setEditorState({ ...editorState, content: next })}
+              placeholder="# 在此编辑 Clash / Concord YAML 配置"
             />
           </div>
         </div>

@@ -9,11 +9,11 @@
 - **极简高性能架构（Alpine + Go 控制面 + Concord `musl` 内核）**：
   - 内置 `linux/amd64` 与 `linux/arm64` 官方 `linux-musl` 预编译二进制，搭配零依赖静态 Go 控制面与亚毫秒级原生 `healthcheck`，整镜像缩减至 ~50 MB、控制面空闲内存仅 ~8–12 MB。
   - **高低配硬件自适应**：启动时自动探测容器 cgroup 内存与 CPU 规格——在低配容器（≤ 512 MiB 内存）自动开启 Concord `--memory-watchdog` / `--memory-limit` 与低 RSS jemalloc 防止 OOM；在中高配多核宿主机（> 2 核且 > 1 GiB / 无限制）完全不设硬限速，并自动解锁 jemalloc 线程缓存发挥满血多核吞吐。
-  - **原生上游 `compose` 覆写与 `SIGHUP` 零停机热重载**：规则 / YAML / JS 脚本覆写直接编译为上游 Concord 原生 `compose` 配方，由 Concord 内置 Rust + QuickJS 引擎执行；激活/刷新配置优先发送 `SIGHUP` 热重载（不断开当前代理连接，失败自动回退）。
+  - **原生上游 `compose` 覆写与事务化 `SIGHUP` 热重载**：规则 / YAML / JS 脚本覆写直接编译为上游 Concord 原生 `compose` 配方，由 Concord 内置 Rust + QuickJS 引擎执行；变更与订阅刷新落盘前先经 `concord -t` 候选校验（坏订阅自动保留旧快照），优先发送 `SIGHUP` 零停机热重载并在异常时自动回滚。
 - **极致流畅的 Material You 界面**：
   - 6 套动态配色与浅色/深色/跟随系统主题，适配桌面端侧边栏与移动端底部导航。
-  - 细粒度外置状态存储（零无关重渲染）、单条多路复用 `/api/stream` WebSocket（服务端 Delta 差分连接推送）、5 万+ 规则与连接列表虚拟滚动、按需 `/logs` 日志流、路由/弹窗懒加载与构建期 Brotli/Gzip 预压缩。
-  - **仪表盘 / 代理 / 配置 / 连接 / 规则 / DNS 诊断 / 日志 / 设置**：支持自定义卡片布局、双列折叠策略组、订阅导入与自动更新、历史连接与聚合视图、`/dns/query` 诊断、Docker TUN 权限检测及面板内内核在线热更新与自动回滚。
+  - 细粒度外置状态存储（零无关重渲染）、单条多路复用 `/api/stream` WebSocket（服务端 Delta 差分连接推送）、5 万+ 规则与连接列表虚拟滚动、按需 `/logs` 日志流、零依赖轻量 YAML 语法高亮编辑器、路由/弹窗懒加载与构建期 Brotli/Gzip 预压缩。
+  - **仪表盘 / 代理 / 配置 / 连接 / 规则 / DNS 诊断 / 日志 / 设置**：支持自定义卡片布局、双列折叠策略组、订阅导入与自动更新、历史连接与聚合视图、HTTPS 多源出口 IP 与真实站点状态探测、`/dns/query` 诊断、Docker TUN 权限检测与一键复制容器代理环境变量、可选网页账密登录（`/data/auth.json`，兼容 `WEB_AUTH_TOKEN`）及面板内内核在线热更新与自动回滚。
 - **零后端纯静态 `external-ui` 模式**：
   - 同步发布 `concord-webui-static.tar.gz`（~152 KB），可直接解压至 Concord 原生 `external-ui` 目录由内核自身托管——**0 额外进程、0 MB 额外内存**，适合 64–128 MB 极限软路由与嵌入式设备。
 
@@ -21,7 +21,7 @@
 
 镜像同步发布至 **Docker Hub** 与 **GitHub Container Registry (GHCR)**，支持 `linux/amd64` 与 `linux/arm64` 双架构：
 
-- Docker Hub：`frankie1024/concord-webui:latest`（也提供如 `:0.1.4` 等版本标签）
+- Docker Hub：`frankie1024/concord-webui:latest`（也提供如 `:0.1.5` 等版本标签）
 - GHCR：`ghcr.io/frankie1024/concord-webui:latest`
 
 ```yaml
@@ -98,7 +98,7 @@ docker run -d --name concord-webui --restart unless-stopped \
 | `CONCORD_BIN` | `/usr/local/bin/concord` | 内置 Concord 二进制路径 |
 | `CONCORD_CONTROLLER` | `127.0.0.1:9090` | Concord `external-controller` 监听地址（默认仅本机回环，由 5080 统一代理；如需外部直连 9090，设为 `0.0.0.0:9090` 并配置 `CONCORD_SECRET`） |
 | `CONCORD_SECRET` | 空 | Concord `external-controller` 密钥（可选） |
-| `WEB_AUTH_TOKEN` | 空 | WebUI 与管理 API 的 Bearer 访问令牌（公网/不可信局域网强烈建议设置） |
+| `WEB_AUTH_TOKEN` | 空 | WebUI 与管理 API 的 Bearer 访问令牌（同时兼容在「设置 → 网页账号与访问安全」中开启网页账密登录，凭据存放在 `/data/auth.json`，忘密删除该文件并重启即可重置） |
 | `AUTO_START` | `true` | 容器启动时是否自动拉起 Concord 内核 |
 | `DISABLE_CORE_UPDATER` | `false` | 设为 `true` 可禁用面板内的内核在线更新与回滚接口 |
 | `BLOCK_PRIVATE_SUBSCRIPTIONS` | `false` | 设为 `true` 禁止订阅导入访问局域网/回环 IP（使用本地 Sub-Store 时保持 `false`） |

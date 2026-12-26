@@ -1,5 +1,6 @@
 import React, { Suspense, lazy } from 'react';
 import { Layout } from './components/Layout';
+import { LoginGate } from './components/LoginGate';
 import { ToastContainer } from './components/Toast';
 import { DashboardPage } from './pages/Dashboard';
 import { AppProvider, useApp } from './store/appStore';
@@ -87,12 +88,29 @@ const PageRouter: React.FC = () => {
   );
 };
 
+const AppShell: React.FC = () => {
+  const { authPending, authLocked } = useApp();
+  if (authPending) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--md-bg)] text-xs text-[var(--md-text-muted)]">
+        正在检查访问权限...
+      </div>
+    );
+  }
+  if (authLocked) {
+    return <LoginGate />;
+  }
+  return (
+    <Layout>
+      <PageRouter />
+    </Layout>
+  );
+};
+
 export const App: React.FC = () => {
   return (
     <AppProvider>
-      <Layout>
-        <PageRouter />
-      </Layout>
+      <AppShell />
       <ToastContainer />
     </AppProvider>
   );

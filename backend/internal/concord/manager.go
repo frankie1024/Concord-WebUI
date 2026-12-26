@@ -581,6 +581,88 @@ func AtomicWriteFile(destPath string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+type ActiveRuntimeSnapshot struct {
+	entryFile       string
+	host            string
+	port            int
+	secret          string
+	cachedMixedPort int
+	configExists    bool
+	configBytes     []byte
+	composeExists   bool
+	composeBytes    []byte
+	scriptExists    bool
+	scriptBytes     []byte
+}
+
+func readOptionalFile(path string) (bool, []byte) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, nil
+	}
+	return true, b
+}
+
+// SnapshotActiveRuntime captures current live Concord config/compose files and manager metadata
+// so a failed apply/reload can cleanly roll back without breaking the running proxy.
+func (m *Manager) SnapshotActiveRuntime() ActiveRuntimeSnapshot {
+	m.mu.RLock()
+	snap := ActiveRuntimeSnapshot{
+		entryFile:       m.activeEntryFile,
+		host:            m.activeHost,
+		port:            m.activePort,
+		secret:          m.activeSecret,
+		cachedMixedPort: m.cachedMixedPort,
+	}
+	m.mu.RUnlock()
+
+	snap.configExists, snap.configBytes = readOptionalFile(m.ConfigFilePath())
+	snap.composeExists, snap.composeBytes = readOptionalFile(m.ComposeFilePath())
+	snap.scriptExists, snap.scriptBytes = readOptionalFile(m.OverrideScriptPath())
+	return snap
+}
+
+func restoreOptionalFile(path string, exists bool, data []byte) error {
+	if exists {
+		return AtomicWriteFile(path, data, 0o600)
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// RestoreActiveRuntime restores a previously captured runtime snapshot on disk and in memory.
+func (m *Manager) RestoreActiveRuntime(snap ActiveRuntimeSnapshot) error {
+	var firstErr error
+	if err := restoreOptionalFile(m.ConfigFilePath(), snap.configExists, snap.configBytes); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := restoreOptionalFile(m.ComposeFilePath(), snap.composeExists, snap.composeBytes); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := restoreOptionalFile(m.OverrideScriptPath(), snap.scriptExists, snap.scriptBytes); err != nil && firstErr == nil {
+		firstErr = err
+	}
+
+	m.mu.Lock()
+	if snap.entryFile != "" {
+		m.activeEntryFile = snap.entryFile
+	}
+	if snap.host != "" {
+		m.activeHost = snap.host
+	}
+	if snap.port > 0 {
+		m.activePort = snap.port
+	}
+	m.activeSecret = snap.secret
+	if snap.cachedMixedPort > 0 {
+		m.cachedMixedPort = snap.cachedMixedPort
+	}
+	m.mu.Unlock()
+	return firstErr
+}
+
 // WriteActiveDirect writes rawYaml (surgically patching external-controller & secret in <0.3ms!)
 // when no profile overrides are active.
 func (m *Manager) WriteActiveDirect(rawYaml string) (entryChanged bool, err error) {
@@ -1123,6 +1205,26 @@ func (m *Manager) ReloadOrRestart(forceRestart bool) CoreStatus {
 
 	// 3. Safe automatic fallback to full restart
 	return m.Restart()
+}
+
+// ReloadOrRestartChecked triggers zero-downtime hot reload (or restart when entry changed)
+// and verifies the Concord process stays alive afterward so callers can roll back on crash.
+func (m *Manager) ReloadOrRestartChecked(forceRestart bool) error {
+	wasRunning := m.IsRunning()
+	st := m.ReloadOrRestart(forceRestart)
+	if !wasRunning && !m.cfg.AutoStart {
+		return nil
+	}
+	if !st.BinaryAvailable {
+		return nil
+	}
+	if !st.Running {
+		if st.LastError != nil && *st.LastError != "" {
+			return fmt.Errorf("Concord 重载后未就绪: %s", *st.LastError)
+		}
+		return fmt.Errorf("Concord 重载后意外退出")
+	}
+	return nil
 }
 
 func (m *Manager) putConfigsReload(configPath string) error {

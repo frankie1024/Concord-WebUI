@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/frankie1024/concord-webui/backend/internal/auth"
 	"github.com/frankie1024/concord-webui/backend/internal/concord"
 	"github.com/frankie1024/concord-webui/backend/internal/config"
 	"github.com/frankie1024/concord-webui/backend/internal/override"
@@ -72,7 +73,9 @@ type Server struct {
 	cachedLan *string
 	lanAt     time.Time
 
-	authLimiter *authRateLimiter
+	authStore    *auth.Store
+	authLimiter  *authRateLimiter
+	netcheckSem  chan struct{}
 
 	handler http.Handler
 }
@@ -163,6 +166,12 @@ func New(
 	up *updater.Updater,
 	ss *settings.Store,
 ) *Server {
+	authStore, err := auth.NewStore(cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[concord-webui] [security] %v\n", err)
+		os.Exit(1)
+	}
+
 	s := &Server{
 		cfg:          cfg,
 		concord:      cm,
@@ -171,7 +180,9 @@ func New(
 		settings:     ss,
 		concordProxy: proxy.NewConcordHTTPProxy(cm),
 		cachedCaps:   detectEnvironmentCapabilitiesOnce(cfg),
+		authStore:    authStore,
 		authLimiter:  newAuthRateLimiter(),
+		netcheckSem:  make(chan struct{}, 4),
 	}
 
 	s.hub = proxy.NewStreamHub(cm, func(includeOutput bool) any {
@@ -306,7 +317,7 @@ func (s *Server) buildSystemStatus(includeOutput bool) SystemStatusResponse {
 		CoreStatus:          s.concord.GetStatus(includeOutput),
 		LanIP:               s.getLanIPCached(),
 		ServerMemoryBytes:   readProcessRSSBytes(),
-		AuthRequired:        s.cfg.WebAuthToken != "",
+		AuthRequired:        s.isAuthRequired(),
 		AppVersion:          config.AppVersion,
 		Capabilities:        s.cachedCaps,
 		CoreUpdateAvailable: updAvail,
@@ -339,24 +350,86 @@ func safeTokenEquals(a, b string) bool {
 	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
 }
 
-// checkAuth validates Authorization: Bearer <token> for all requests, and—matching
-// upstream Concord's controller—only permits the ?web_token= query parameter on
-// WebSocket upgrade handshakes (since browser WebSocket APIs cannot set custom headers).
-func (s *Server) checkAuth(r *http.Request) bool {
-	if s.cfg.WebAuthToken == "" {
+func (s *Server) IsAuthRequired() bool {
+	return s.isAuthRequired()
+}
+
+func (s *Server) isAuthRequired() bool {
+	return s.cfg.WebAuthToken != "" || (s.authStore != nil && s.authStore.Enabled())
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
 		return true
 	}
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
-		if safeTokenEquals(strings.TrimSpace(auth[7:]), s.cfg.WebAuthToken) {
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func extractHostOnly(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return strings.Trim(h, "[]")
+	}
+	return strings.Trim(hostport, "[]")
+}
+
+// isSameOriginMutation protects cookie-authenticated state-changing requests against CSRF
+// while remaining transparent for reverse proxies (X-Forwarded-Host) and local Vite dev servers.
+func isSameOriginMutation(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+		first := strings.TrimSpace(strings.Split(xfh, ",")[0])
+		if first != "" && strings.EqualFold(u.Host, first) {
 			return true
 		}
 	}
-	if isWebSocketUpgrade(r) {
-		if q := r.URL.Query().Get("web_token"); q != "" {
-			if safeTokenEquals(q, s.cfg.WebAuthToken) {
+	if isLoopbackHost(u.Hostname()) && isLoopbackHost(extractHostOnly(r.Host)) {
+		return true
+	}
+	return false
+}
+
+// checkAuth validates Authorization: Bearer <token>, WebSocket ?web_token=, or
+// HttpOnly session cookie (when optional web password auth is enabled in /data/auth.json).
+func (s *Server) checkAuth(r *http.Request) bool {
+	if !s.isAuthRequired() {
+		return true
+	}
+	if s.cfg.WebAuthToken != "" {
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		if len(header) > 7 && strings.EqualFold(header[:7], "Bearer ") {
+			if safeTokenEquals(strings.TrimSpace(header[7:]), s.cfg.WebAuthToken) {
 				return true
 			}
+		}
+		if isWebSocketUpgrade(r) {
+			if q := r.URL.Query().Get("web_token"); q != "" {
+				if safeTokenEquals(q, s.cfg.WebAuthToken) {
+					return true
+				}
+			}
+		}
+	}
+	if s.authStore != nil && s.authStore.Enabled() {
+		if tok := auth.SessionTokenFromRequest(r); tok != "" && s.authStore.ValidateSession(tok) {
+			return isSameOriginMutation(r)
 		}
 	}
 	return false
@@ -373,7 +446,7 @@ func hasAuthAttempt(r *http.Request) bool {
 }
 
 func (s *Server) authorizeRequest(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.WebAuthToken == "" {
+	if !s.isAuthRequired() {
 		return true
 	}
 	ip := clientIPFromRequest(r)
@@ -419,12 +492,189 @@ func (s *Server) buildHandler() http.Handler {
 		})
 	})
 
+	// Auth status & web session management (compatible with WEB_AUTH_TOKEN)
+	mux.HandleFunc("GET /api/auth/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		ip := clientIPFromRequest(r)
+		now := time.Now()
+		if hasAuthAttempt(r) {
+			if blocked, retryAfter := s.authLimiter.isBlocked(ip, now); blocked {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				writeJSON(w, http.StatusTooManyRequests, map[string]string{
+					"error":   "TOO_MANY_ATTEMPTS",
+					"message": "验证失败次数过多，请稍后再试",
+				})
+				return
+			}
+		}
+		authenticated := s.checkAuth(r)
+		if hasAuthAttempt(r) && s.isAuthRequired() {
+			if authenticated {
+				s.authLimiter.recordSuccess(ip)
+			} else {
+				s.authLimiter.recordFailure(ip, now)
+			}
+		}
+		webEnabled := s.authStore != nil && s.authStore.Enabled()
+		resp := map[string]any{
+			"authRequired":    s.isAuthRequired(),
+			"authenticated":   authenticated,
+			"envTokenEnabled": s.cfg.WebAuthToken != "",
+			"webAuthEnabled":  webEnabled,
+		}
+		if authenticated && webEnabled {
+			resp["username"] = s.authStore.Username()
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
+
+	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !isSameOriginMutation(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+			return
+		}
+		if s.authStore == nil || !s.authStore.Enabled() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未启用网页账密登录"})
+			return
+		}
+		ip := clientIPFromRequest(r)
+		now := time.Now()
+		if blocked, retryAfter := s.authLimiter.isBlocked(ip, now); blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+				"error":   "TOO_MANY_ATTEMPTS",
+				"message": "登录失败次数过多，请稍后再试",
+			})
+			return
+		}
+		var body struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+			Remember bool   `json:"remember"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式无效"})
+			return
+		}
+		if !s.authStore.VerifyPassword(body.Username, body.Password) {
+			s.authLimiter.recordFailure(ip, now)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "用户名或密码错误"})
+			return
+		}
+		s.authLimiter.recordSuccess(ip)
+		token, maxAge, err := s.authStore.CreateSession(body.Remember)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "创建登录会话失败"})
+			return
+		}
+		auth.SetSessionCookie(w, r, token, maxAge)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"username": s.authStore.Username(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !isSameOriginMutation(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+			return
+		}
+		if s.authStore != nil {
+			if tok := auth.SessionTokenFromRequest(r); tok != "" {
+				s.authStore.DeleteSession(tok)
+				s.hub.CloseSession(tok)
+			}
+		}
+		auth.ClearSessionCookie(w, r)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/auth/setup", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !isSameOriginMutation(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+			return
+		}
+		var body struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式无效"})
+			return
+		}
+		if err := s.authStore.Enable(body.Username, body.Password); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		token, maxAge, err := s.authStore.CreateSession(true)
+		if err == nil {
+			auth.SetSessionCookie(w, r, token, maxAge)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"username": s.authStore.Username(),
+		})
+	}))
+
+	mux.HandleFunc("PUT /api/auth/account", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !isSameOriginMutation(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+			return
+		}
+		var body struct {
+			CurrentPassword string `json:"currentPassword"`
+			Username        string `json:"username"`
+			NewPassword     string `json:"newPassword"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式无效"})
+			return
+		}
+		keepToken := auth.SessionTokenFromRequest(r)
+		if err := s.authStore.UpdateCredentials(body.CurrentPassword, body.Username, body.NewPassword, keepToken); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.NewPassword != "" {
+			s.hub.CloseOtherSessions(keepToken)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"username": s.authStore.Username(),
+		})
+	}))
+
+	mux.HandleFunc("DELETE /api/auth/account", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !isSameOriginMutation(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+			return
+		}
+		var body struct {
+			CurrentPassword string `json:"currentPassword"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式无效"})
+			return
+		}
+		if err := s.authStore.Disable(body.CurrentPassword); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		auth.ClearSessionCookie(w, r)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+
 	// Multiplexed WebSocket hub (single WS per tab!)
 	mux.HandleFunc("GET /api/stream", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorizeRequest(w, r) {
 			return
 		}
-		s.hub.ServeMuxWS(w, r)
+		s.hub.ServeMuxWSWithSession(w, r, auth.SessionTokenFromRequest(r))
 	})
 
 	// System status
@@ -737,9 +987,37 @@ func (s *Server) buildHandler() http.Handler {
 		writeJSON(w, http.StatusOK, updated)
 	}))
 
-	// Netcheck probe
+	// Netcheck probe (supports ?scope=all|ip|sites, ?site=Google, ?sites=Google,GitHub)
 	mux.HandleFunc("GET /api/tools/netcheck", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, tools.RunNetCheck(r.Context(), s.concord))
+		select {
+		case s.netcheckSem <- struct{}{}:
+			defer func() { <-s.netcheckSem }()
+		default:
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+				"error": "网络探测繁忙，请稍后再试",
+			})
+			return
+		}
+		q := r.URL.Query()
+		var siteList []string
+		if rawSites := strings.TrimSpace(q.Get("sites")); rawSites != "" {
+			for _, part := range strings.Split(rawSites, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					siteList = append(siteList, trimmed)
+				}
+			}
+		}
+		res, err := tools.RunNetCheckWithOptions(r.Context(), s.concord, tools.NetCheckOptions{
+			Scope: q.Get("scope"),
+			Site:  q.Get("site"),
+			Sites: siteList,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, res)
 	}))
 
 	// Reverse proxy to Concord REST & Legacy WS (/api/concord/*) — ZERO body re-parsing!

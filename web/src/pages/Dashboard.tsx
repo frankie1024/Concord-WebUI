@@ -235,6 +235,8 @@ const OUTBOUND_MODES = [
   { id: 'direct', label: '直连' },
 ] as const;
 
+const DASHBOARD_PROBE_SITES = ['Google', 'GitHub', 'OpenAI', 'Cloudflare'];
+
 function loadSavedLayout(): DashboardWidgetId[] {
   try {
     const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
@@ -498,7 +500,9 @@ export const DashboardPage: React.FC = () => {
   const [draggedId, setDraggedId] = useState<DashboardWidgetId | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [netLoading, setNetLoading] = useState(false);
+  const [ipLoading, setIpLoading] = useState(false);
+  const [sitesLoading, setSitesLoading] = useState(false);
+  const [probingSite, setProbingSite] = useState<string | null>(null);
   const [refreshingProfile, setRefreshingProfile] = useState(false);
 
   const persistLayout = useCallback((next: DashboardWidgetId[]) => {
@@ -585,28 +589,81 @@ export const DashboardPage: React.FC = () => {
     };
   }, [api, concordConnected, connSettings.mode]);
 
-  const handleNetProbe = useCallback(async () => {
-    if (connSettings.mode === 'remote') {
-      pushToast('网络探测仅在内置托管模式下可用', 'info');
-      return;
-    }
-    setNetLoading(true);
-    try {
-      const res = await api.runNetCheck();
-      telemetryStore.setNetCheckCache(res);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : '网络检测失败', 'error');
-    } finally {
-      setNetLoading(false);
-    }
-  }, [api, connSettings.mode, pushToast]);
+  const handleNetProbe = useCallback(
+    async (scope: 'all' | 'ip' | 'sites' = 'all') => {
+      if (connSettings.mode === 'remote') {
+        pushToast('网络探测仅在内置托管模式下可用', 'info');
+        return;
+      }
+      if (scope === 'all' || scope === 'ip') setIpLoading(true);
+      if (scope === 'all' || scope === 'sites') setSitesLoading(true);
+      try {
+        const res = await api.runNetCheck(
+          scope === 'ip'
+            ? { scope: 'ip' }
+            : scope === 'sites'
+              ? { scope: 'sites', sites: DASHBOARD_PROBE_SITES }
+              : { sites: DASHBOARD_PROBE_SITES }
+        );
+        const prev = telemetryStore.getPageCache().netCheck;
+        telemetryStore.setNetCheckCache({
+          checkedAt: res.checkedAt,
+          proxyPort: res.proxyPort,
+          viaProxy: res.viaProxy,
+          exitIp: scope === 'sites' ? (prev?.exitIp ?? null) : res.exitIp,
+          probes: scope === 'ip' ? (prev?.probes ?? []) : res.probes,
+        });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : '网络检测失败', 'error');
+      } finally {
+        if (scope === 'all' || scope === 'ip') setIpLoading(false);
+        if (scope === 'all' || scope === 'sites') setSitesLoading(false);
+      }
+    },
+    [api, connSettings.mode, pushToast]
+  );
+
+  const handleSingleSiteProbe = useCallback(
+    async (siteName: string) => {
+      if (connSettings.mode === 'remote') {
+        pushToast('网络探测仅在内置托管模式下可用', 'info');
+        return;
+      }
+      if (probingSite === siteName || sitesLoading) return;
+      setProbingSite(siteName);
+      try {
+        const res = await api.runNetCheck({ site: siteName });
+        const single = res.probes?.[0];
+        if (single) {
+          const prev = telemetryStore.getPageCache().netCheck;
+          const prevList = prev?.probes ?? [];
+          const exists = prevList.some((p) => p.name === single.name);
+          const nextProbes = exists
+            ? prevList.map((p) => (p.name === single.name ? single : p))
+            : [...prevList, single];
+          telemetryStore.setNetCheckCache({
+            checkedAt: res.checkedAt,
+            proxyPort: res.proxyPort,
+            viaProxy: res.viaProxy,
+            exitIp: prev?.exitIp ?? null,
+            probes: nextProbes,
+          });
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : `${siteName} 探测失败`, 'error');
+      } finally {
+        setProbingSite((cur) => (cur === siteName ? null : cur));
+      }
+    },
+    [api, connSettings.mode, probingSite, sitesLoading, pushToast]
+  );
 
   // Auto-run netcheck once with 120s cross-page cache (zero re-probe storm on tab switches)
   useEffect(() => {
     if (!features.ipCheck || connSettings.mode !== 'managed') return;
     const cache = telemetryStore.getPageCache();
     if (cache.netCheck && Date.now() - cache.netCheckFetchedAt < 120_000) return;
-    void handleNetProbe();
+    void handleNetProbe('all');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [features.ipCheck, connSettings.mode]);
 
@@ -822,12 +879,16 @@ export const DashboardPage: React.FC = () => {
                       onClick={() =>
                         exitIp?.ip
                           ? void handleCopyText(exitIp.ip, '出口 IP')
-                          : void handleNetProbe()
+                          : void handleNetProbe('ip')
                       }
                       className="text-xl sm:text-2xl font-bold tracking-tight tabular-nums truncate hover:opacity-80 cursor-pointer text-left"
-                      title={exitIp?.ip ? '点击复制出口 IP' : '点击探测出口 IP'}
+                      title={
+                        exitIp?.ip
+                          ? `点击复制出口 IP${exitIp.provider ? `（来源 ${exitIp.provider}）` : ''}`
+                          : '点击探测出口 IP'
+                      }
                     >
-                      {exitIp?.ip || (netLoading ? '探测中...' : 'Concord Rust')}
+                      {exitIp?.ip || (ipLoading ? '探测中...' : 'Concord Rust')}
                     </button>
                   </div>
                   <div className="flex items-center gap-1.5 mt-1 flex-wrap">
@@ -843,11 +904,11 @@ export const DashboardPage: React.FC = () => {
                     )}
                     {features.ipCheck && connSettings.mode === 'managed' && (
                       <button
-                        onClick={() => void handleNetProbe()}
-                        disabled={netLoading}
+                        onClick={() => void handleNetProbe('ip')}
+                        disabled={ipLoading}
                         className="text-[10px] text-[var(--md-primary)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                       >
-                        <RefreshCw className={`w-2.5 h-2.5 ${netLoading ? 'animate-spin' : ''}`} />
+                        <RefreshCw className={`w-2.5 h-2.5 ${ipLoading ? 'animate-spin' : ''}`} />
                         测出口
                       </button>
                     )}
@@ -1038,20 +1099,31 @@ export const DashboardPage: React.FC = () => {
         const mixedPort = concordConfig?.['mixed-port'] || 7890;
         const proxyAddr = `${lanIp}:${mixedPort}`;
         const allowLan = Boolean(concordConfig?.['allow-lan']);
+        const dockerEnvSnippet = `HTTP_PROXY=http://${proxyAddr}\nHTTPS_PROXY=http://${proxyAddr}\nNO_PROXY=localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`;
         return (
           <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between text-xs text-[var(--md-text-muted)]">
+            <div className="flex items-center justify-between gap-1 text-xs text-[var(--md-text-muted)]">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <Wifi className="w-3.5 h-3.5" />
                 内网代理地址
               </span>
-              <button
-                onClick={() => void handleCopyText(`http://${proxyAddr}`, '代理地址')}
-                className="p-1 rounded-lg hover:bg-[var(--md-surface-low)] text-[var(--md-text-muted)] cursor-pointer"
-                title={`复制 http://${proxyAddr}`}
-              >
-                <Copy className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => void handleCopyText(dockerEnvSnippet, '容器代理环境变量')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] text-[var(--md-primary)] cursor-pointer"
+                  title="一键复制 HTTP_PROXY / HTTPS_PROXY / NO_PROXY 供其他 Docker 容器使用"
+                >
+                  <Terminal className="w-3 h-3" />
+                  容器 ENV
+                </button>
+                <button
+                  onClick={() => void handleCopyText(`http://${proxyAddr}`, '代理地址')}
+                  className="p-1 rounded-lg hover:bg-[var(--md-surface-low)] text-[var(--md-text-muted)] cursor-pointer"
+                  title={`复制 http://${proxyAddr}`}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             <div>
@@ -1172,8 +1244,9 @@ export const DashboardPage: React.FC = () => {
         );
 
       case 'serviceStatus': {
-        const displayProbes = (netCheck?.probes || []).filter((p) =>
-          ['Google', 'GitHub', 'OpenAI', 'Cloudflare'].includes(p.name)
+        const probeByName = new Map((netCheck?.probes || []).map((p) => [p.name, p]));
+        const displayProbes = DASHBOARD_PROBE_SITES.map((name) => probeByName.get(name)).filter(
+          (p): p is NonNullable<typeof p> => Boolean(p)
         );
         return (
           <div className="fl-group-card h-full p-4 flex flex-col justify-between gap-2.5">
@@ -1183,50 +1256,71 @@ export const DashboardPage: React.FC = () => {
                 服务状态
               </span>
               <button
-                onClick={() => void handleNetProbe()}
-                disabled={netLoading || connSettings.mode === 'remote'}
+                onClick={() => void handleNetProbe('sites')}
+                disabled={sitesLoading || connSettings.mode === 'remote'}
                 className="p-1 rounded-lg hover:bg-[var(--md-surface-low)] cursor-pointer disabled:opacity-40"
-                title="重新探测站点延迟"
+                title="重新探测全部站点"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${netLoading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${sitesLoading ? 'animate-spin' : ''}`} />
               </button>
             </div>
 
             <div className="space-y-1.5 flex-1 flex flex-col justify-center">
               {displayProbes.length > 0 ? (
-                displayProbes.slice(0, 3).map((probe) => (
-                  <div
-                    key={probe.name}
-                    className="rounded-xl bg-[var(--md-surface-low)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <span className="inline-flex items-center gap-2 font-medium">
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          probe.ok ? 'bg-emerald-500' : 'bg-rose-500'
-                        }`}
-                      />
-                      {probe.name}
-                    </span>
-                    <span
-                      className={`font-semibold tabular-nums ${
-                        !probe.ok
-                          ? 'text-rose-500'
-                          : (probe.latencyMs || 0) < 250
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                      }`}
+                displayProbes.map((probe) => {
+                  const isRowBusy = probingSite === probe.name;
+                  const dotClass = probe.ok
+                    ? 'bg-emerald-500'
+                    : probe.blocked
+                      ? 'bg-amber-500'
+                      : 'bg-rose-500';
+                  const valueClass = probe.ok
+                    ? (probe.latencyMs ?? 0) < 500
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : (probe.latencyMs ?? 0) < 1200
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-rose-500'
+                    : probe.blocked
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-rose-500';
+                  const valueText = isRowBusy
+                    ? '测速中...'
+                    : probe.ok && probe.latencyMs !== null
+                      ? `${probe.latencyMs} ms`
+                      : probe.blocked && probe.statusCode
+                        ? `HTTP ${probe.statusCode}`
+                        : probe.error || '超时';
+                  const tooltip = probe.blocked
+                    ? `${probe.name} 被拦截或限流 (${probe.error || `HTTP ${probe.statusCode}`}${probe.latencyMs !== null ? ` · ${probe.latencyMs} ms` : ''})，点击重测`
+                    : probe.ok
+                      ? `${probe.name} 可达 (${probe.latencyMs} ms${probe.statusCode ? ` · HTTP ${probe.statusCode}` : ''})，点击重测`
+                      : `${probe.name} 不可达 (${probe.error || '超时'})，点击重测`;
+                  return (
+                    <button
+                      type="button"
+                      key={probe.name}
+                      onClick={() => void handleSingleSiteProbe(probe.name)}
+                      disabled={isRowBusy || sitesLoading || connSettings.mode === 'remote'}
+                      title={tooltip}
+                      className="w-full rounded-xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer disabled:cursor-wait text-left"
                     >
-                      {probe.ok && probe.latencyMs !== null ? `${probe.latencyMs} ms` : '超时'}
-                    </span>
-                  </div>
-                ))
+                      <span className="inline-flex items-center gap-2 font-medium min-w-0">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                        <span className="truncate">{probe.name}</span>
+                      </span>
+                      <span className={`font-semibold tabular-nums shrink-0 ${valueClass}`}>
+                        {valueText}
+                      </span>
+                    </button>
+                  );
+                })
               ) : (
                 <button
-                  onClick={() => void handleNetProbe()}
-                  disabled={netLoading || connSettings.mode === 'remote'}
+                  onClick={() => void handleNetProbe('sites')}
+                  disabled={sitesLoading || connSettings.mode === 'remote'}
                   className="rounded-xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-5 text-xs text-[var(--md-text-muted)] cursor-pointer"
                 >
-                  {netLoading ? '正在探测站点延迟...' : '点击探测 Google / GitHub 延迟'}
+                  {sitesLoading ? '正在探测站点状态...' : '点击探测 Google / GitHub / OpenAI'}
                 </button>
               )}
             </div>

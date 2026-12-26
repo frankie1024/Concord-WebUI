@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { YamlEditor } from '../YamlEditor';
 import type {
   ProfileMeta,
   ProfileOverride,
@@ -510,12 +511,11 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
               <p className="text-[11px] text-[var(--md-text-muted)]">
                 支持深度合并任意顶级字段（如 <code className="font-mono">dns</code>、<code className="font-mono">tun</code>、<code className="font-mono">sniffer</code>），以及 <code className="font-mono">prepend-rules</code> / <code className="font-mono">append-rules</code> / <code className="font-mono">prepend-proxies</code> / <code className="font-mono">prepend-proxy-groups</code> 等列表指令。
               </p>
-              <textarea
+              <YamlEditor
+                title="YAML 覆写"
                 value={draft.yamlOverride || ''}
-                onChange={(e) => setDraft((prev) => ({ ...prev, yamlOverride: e.target.value }))}
-                spellCheck={false}
+                onChange={(next) => setDraft((prev) => ({ ...prev, yamlOverride: next }))}
                 placeholder={`# 示例：\nprepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\ndns:\n  ipv6: true\n`}
-                className="flex-1 w-full rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] p-4 font-mono text-xs leading-relaxed outline-none resize-none focus:border-[var(--md-primary)]"
               />
             </div>
           )}

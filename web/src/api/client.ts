@@ -1,4 +1,5 @@
 import type {
+  AuthStatus,
   BufferedCoreLog,
   ConcordConfig,
   ConcordVersion,
@@ -96,6 +97,57 @@ export class ApiClient {
     const text = await res.text();
     if (!text) return undefined as T;
     return JSON.parse(text) as T;
+  }
+
+  // --- Auth & Session APIs ---
+  getAuthStatus(): Promise<AuthStatus> {
+    return this.requestJson<AuthStatus>('/api/auth/status', {
+      headers: this.serverHeaders(),
+      cache: 'no-store',
+    });
+  }
+
+  loginWebAuth(username: string, password: string, remember: boolean): Promise<{ ok: boolean; username: string }> {
+    return this.requestJson<{ ok: boolean; username: string }>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, remember }),
+    });
+  }
+
+  logoutWebAuth(): Promise<{ ok: boolean }> {
+    return this.requestJson<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      headers: this.serverHeaders(),
+    });
+  }
+
+  setupWebAuth(username: string, password: string): Promise<{ ok: boolean; username: string }> {
+    return this.requestJson<{ ok: boolean; username: string }>('/api/auth/setup', {
+      method: 'POST',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ username, password }),
+    });
+  }
+
+  updateWebAccount(payload: {
+    currentPassword: string;
+    username?: string;
+    newPassword?: string;
+  }): Promise<{ ok: boolean; username: string }> {
+    return this.requestJson<{ ok: boolean; username: string }>('/api/auth/account', {
+      method: 'PUT',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+  }
+
+  disableWebAccount(currentPassword: string): Promise<{ ok: boolean }> {
+    return this.requestJson<{ ok: boolean }>('/api/auth/account', {
+      method: 'DELETE',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ currentPassword }),
+    });
   }
 
   // --- Managed Backend Server APIs ---
@@ -280,8 +332,22 @@ export class ApiClient {
     });
   }
 
-  runNetCheck(): Promise<NetCheckResponse> {
-    return this.requestJson<NetCheckResponse>('/api/tools/netcheck', {
+  runNetCheck(opts?: {
+    scope?: 'all' | 'ip' | 'sites';
+    site?: string;
+    sites?: string[];
+  }): Promise<NetCheckResponse> {
+    const params = new URLSearchParams();
+    if (opts?.scope && opts.scope !== 'all') {
+      params.set('scope', opts.scope);
+    }
+    if (opts?.site) {
+      params.set('site', opts.site);
+    } else if (opts?.sites && opts.sites.length > 0) {
+      params.set('sites', opts.sites.join(','));
+    }
+    const qs = params.toString();
+    return this.requestJson<NetCheckResponse>(`/api/tools/netcheck${qs ? `?${qs}` : ''}`, {
       headers: this.serverHeaders(),
     });
   }

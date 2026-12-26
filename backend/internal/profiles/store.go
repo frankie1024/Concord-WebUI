@@ -50,6 +50,9 @@ type ProfileMeta struct {
 	AutoUpdate                bool                      `json:"autoUpdate"`
 	AutoUpdateDurationMinutes int                       `json:"autoUpdateDurationMinutes"`
 	Override                  *override.ProfileOverride `json:"override,omitempty"`
+	LastRefreshStatus         string                    `json:"lastRefreshStatus,omitempty"`
+	LastRefreshError          string                    `json:"lastRefreshError,omitempty"`
+	LastRefreshAt             string                    `json:"lastRefreshAt,omitempty"`
 }
 
 type RuntimeResult struct {
@@ -80,6 +83,7 @@ type Store struct {
 	profilesDir  string
 	indexPath    string
 	httpClient   *http.Client
+	applyMu      sync.Mutex
 	mu           sync.RWMutex
 	profiles     []ProfileMeta
 	runtimeCache map[string]runtimeCacheEntry
@@ -306,6 +310,83 @@ func (s *Store) ValidateOverrideDraft(id string, draftOverride *override.Profile
 	return s.concord.ValidateComposeFile(tmpRecipe), nil
 }
 
+// validateCandidate runs full Concord core validation (`concord -t`) against a candidate
+// profile YAML (and optional compose override) BEFORE touching live profile or runtime files.
+func (s *Store) validateCandidate(rawYaml string, ov *override.ProfileOverride, profileName string) error {
+	if err := assertValidYamlTopLevel(rawYaml); err != nil {
+		return err
+	}
+
+	if override.HasActive(ov) {
+		tmpSrc, err := os.CreateTemp("", "concord-cand-src-*.yaml")
+		if err != nil {
+			return err
+		}
+		srcPath := tmpSrc.Name()
+		if _, err := tmpSrc.WriteString(rawYaml); err != nil {
+			tmpSrc.Close()
+			_ = os.Remove(srcPath)
+			return err
+		}
+		if err := tmpSrc.Close(); err != nil {
+			_ = os.Remove(srcPath)
+			return err
+		}
+		defer os.Remove(srcPath)
+
+		tmpRecipe := filepath.Join(os.TempDir(), fmt.Sprintf("concord-cand-recipe-%d.yaml", time.Now().UnixNano()))
+		tmpScript := filepath.Join(os.TempDir(), fmt.Sprintf("concord-cand-script-%d.js", time.Now().UnixNano()))
+		defer os.Remove(tmpRecipe)
+		defer os.Remove(tmpScript)
+
+		recipeBytes, err := override.BuildComposeRecipe(
+			srcPath,
+			ov,
+			profileName,
+			tmpScript,
+			s.cfg.ConcordController,
+			s.cfg.ConcordSecret,
+		)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(tmpRecipe, recipeBytes, 0o600); err != nil {
+			return err
+		}
+		res := s.concord.ValidateComposeFile(tmpRecipe)
+		if !res.Valid {
+			return fmt.Errorf("内核配置校验失败: %s", strings.TrimSpace(res.Output))
+		}
+		return nil
+	}
+
+	res := s.concord.ValidateConfig(rawYaml)
+	if !res.Valid {
+		return fmt.Errorf("内核配置校验失败: %s", strings.TrimSpace(res.Output))
+	}
+	return nil
+}
+
+func (s *Store) recordRefreshFailure(id string, cause error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	msg := strings.TrimSpace(cause.Error())
+	if len([]rune(msg)) > 300 {
+		msg = string([]rune(msg)[:300]) + "..."
+	}
+	s.mu.Lock()
+	for i := range s.profiles {
+		if s.profiles[i].ID == id {
+			s.profiles[i].LastRefreshStatus = "error"
+			s.profiles[i].LastRefreshError = msg
+			s.profiles[i].LastRefreshAt = now
+			s.saveIndexLocked()
+			break
+		}
+	}
+	s.mu.Unlock()
+	s.notifyChange()
+}
+
 type ImportOptions struct {
 	AutoUpdate                *bool
 	AutoUpdateDurationMinutes *int
@@ -423,6 +504,13 @@ type UpdatePatch struct {
 }
 
 func (s *Store) Update(id string, patch UpdatePatch) (ProfileMeta, error) {
+	contentChanged := patch.Content != nil
+	overrideChanged := patch.HasOverrideField
+	if contentChanged || overrideChanged {
+		s.applyMu.Lock()
+		defer s.applyMu.Unlock()
+	}
+
 	s.mu.RLock()
 	idx := -1
 	for i := range s.profiles {
@@ -447,8 +535,14 @@ func (s *Store) Update(id string, patch UpdatePatch) (ProfileMeta, error) {
 		}
 	}
 
-	contentChanged := patch.Content != nil
-	overrideChanged := patch.HasOverrideField
+	nextName := cur.Name
+	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
+		n := strings.TrimSpace(*patch.Name)
+		if len([]rune(n)) > 80 {
+			n = string([]rune(n)[:80])
+		}
+		nextName = n
+	}
 
 	var nextStats YamlStats
 	if contentChanged {
@@ -463,15 +557,48 @@ func (s *Store) Update(id string, patch UpdatePatch) (ProfileMeta, error) {
 		nextOverride = override.Normalize(patch.Override)
 		// Validate override YAML syntax before saving
 		if nextOverride.Enable && strings.TrimSpace(nextOverride.YamlOverride) != "" {
-			if _, err := override.BuildComposeRecipe(s.profileFilePath(id), nextOverride, cur.Name, "", s.cfg.ConcordController, s.cfg.ConcordSecret); err != nil {
+			if _, err := override.BuildComposeRecipe(s.profileFilePath(id), nextOverride, nextName, "", s.cfg.ConcordController, s.cfg.ConcordSecret); err != nil {
 				return ProfileMeta{}, err
 			}
+		}
+	}
+
+	// For the active profile, run full Concord core validation (`concord -t`) BEFORE
+	// overwriting the profile YAML or live runtime config. Inactive profiles remain editable as drafts.
+	var prevProfileBytes []byte
+	var hasPrevProfileBytes bool
+	if (contentChanged || overrideChanged) && cur.Active {
+		rawBytes, readErr := os.ReadFile(s.profileFilePath(id))
+		if readErr == nil {
+			prevProfileBytes = rawBytes
+			hasPrevProfileBytes = true
+		}
+		candidateYAML := string(rawBytes)
+		if contentChanged {
+			candidateYAML = *patch.Content
+		} else if readErr != nil {
+			return ProfileMeta{}, errors.New("Profile file missing on disk")
+		}
+		if err := s.validateCandidate(candidateYAML, nextOverride, nextName); err != nil {
+			return ProfileMeta{}, err
 		}
 	}
 
 	// NOTE: If ONLY name/url/autoUpdate changed, we do ZERO YAML parsing & ZERO Concord reload!
 	if contentChanged {
 		if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(*patch.Content), 0o600); err != nil {
+			return ProfileMeta{}, err
+		}
+	}
+
+	if (contentChanged || overrideChanged) && cur.Active {
+		candidateMeta := cur
+		candidateMeta.Name = nextName
+		candidateMeta.Override = nextOverride
+		if err := s.applyActiveToConcord(candidateMeta); err != nil {
+			if contentChanged && hasPrevProfileBytes {
+				_ = concord.AtomicWriteFile(s.profileFilePath(id), prevProfileBytes, 0o600)
+			}
 			return ProfileMeta{}, err
 		}
 	}
@@ -491,11 +618,7 @@ func (s *Store) Update(id string, patch UpdatePatch) (ProfileMeta, error) {
 	target := &s.profiles[idx]
 
 	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
-		n := strings.TrimSpace(*patch.Name)
-		if len([]rune(n)) > 80 {
-			n = string([]rune(n)[:80])
-		}
-		target.Name = n
+		target.Name = nextName
 	}
 	if patch.URL != nil {
 		cleaned := strings.TrimSpace(*patch.URL)
@@ -535,11 +658,6 @@ func (s *Store) Update(id string, patch UpdatePatch) (ProfileMeta, error) {
 	updated := cloneProfile(*target)
 	s.mu.Unlock()
 
-	if (contentChanged || overrideChanged) && updated.Active {
-		if err := s.applyActiveToConcord(updated); err != nil {
-			return updated, err
-		}
-	}
 	s.notifyChange()
 	return updated, nil
 }
@@ -553,16 +671,46 @@ func (s *Store) Refresh(ctx context.Context, id string) (ProfileMeta, error) {
 		return ProfileMeta{}, errors.New("This profile does not have a remote subscription URL")
 	}
 
+	// Fetch outside applyMu so slow upstream servers never block local profile activations.
 	fetched, err := s.fetchSubscription(ctx, meta.URL)
 	if err != nil {
+		s.recordRefreshFailure(id, err)
 		return ProfileMeta{}, err
 	}
 
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+
+	cur := s.GetByID(id)
+	if cur == nil {
+		return ProfileMeta{}, errors.New("Profile not found")
+	}
+
+	// Validate candidate against Concord core (`concord -t`) BEFORE overwriting disk snapshot.
+	if err := s.validateCandidate(fetched.content, cur.Override, cur.Name); err != nil {
+		s.recordRefreshFailure(id, err)
+		return ProfileMeta{}, err
+	}
+
+	prevBytes, prevErr := os.ReadFile(s.profileFilePath(id))
 	stats := InspectYamlStatsFast(fetched.content)
 	if err := concord.AtomicWriteFile(s.profileFilePath(id), []byte(fetched.content), 0o600); err != nil {
+		s.recordRefreshFailure(id, err)
 		return ProfileMeta{}, err
 	}
 
+	if cur.Active {
+		if err := s.applyActiveToConcord(*cur); err != nil {
+			// Restore previous known-good profile YAML so disk stays consistent with live core.
+			if prevErr == nil {
+				_ = concord.AtomicWriteFile(s.profileFilePath(id), prevBytes, 0o600)
+			}
+			s.recordRefreshFailure(id, err)
+			return ProfileMeta{}, err
+		}
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
 	s.mu.Lock()
 	var updated ProfileMeta
 	for i := range s.profiles {
@@ -571,7 +719,10 @@ func (s *Store) Refresh(ctx context.Context, id string) (ProfileMeta, error) {
 			s.profiles[i].ProxyCount = stats.ProxyCount
 			s.profiles[i].RuleCount = stats.RuleCount
 			s.profiles[i].ProxyGroups = stats.ProxyGroups
-			s.profiles[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			s.profiles[i].UpdatedAt = now
+			s.profiles[i].LastRefreshStatus = "ok"
+			s.profiles[i].LastRefreshError = ""
+			s.profiles[i].LastRefreshAt = now
 			if fetched.subscriptionInfo != nil {
 				s.profiles[i].SubscriptionInfo = fetched.subscriptionInfo
 			}
@@ -583,19 +734,25 @@ func (s *Store) Refresh(ctx context.Context, id string) (ProfileMeta, error) {
 	s.saveIndexLocked()
 	s.mu.Unlock()
 
-	if updated.Active {
-		if err := s.applyActiveToConcord(updated); err != nil {
-			return updated, err
-		}
-	}
 	s.notifyChange()
 	return updated, nil
 }
 
 func (s *Store) Activate(id string) (ProfileMeta, error) {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+
 	meta := s.GetByID(id)
 	if meta == nil {
 		return ProfileMeta{}, errors.New("Profile not found")
+	}
+
+	rawBytes, err := os.ReadFile(s.profileFilePath(meta.ID))
+	if err != nil {
+		return ProfileMeta{}, errors.New("Profile file missing on disk")
+	}
+	if err := s.validateCandidate(string(rawBytes), meta.Override, meta.Name); err != nil {
+		return ProfileMeta{}, err
 	}
 
 	if err := s.applyActiveToConcord(*meta); err != nil {
@@ -617,7 +774,8 @@ func (s *Store) Activate(id string) (ProfileMeta, error) {
 }
 
 // applyActiveToConcord writes either the fast-patched config.yaml (no override) or
-// native Concord compose recipe (with override/JS), then triggers zero-downtime SIGHUP hot-reload!
+// native Concord compose recipe (with override/JS), triggers zero-downtime SIGHUP hot-reload,
+// and rolls back to the previous runtime snapshot if Concord fails to apply/start.
 func (s *Store) applyActiveToConcord(meta ProfileMeta) error {
 	srcPath := s.profileFilePath(meta.ID)
 	rawBytes, err := os.ReadFile(srcPath)
@@ -626,6 +784,7 @@ func (s *Store) applyActiveToConcord(meta ProfileMeta) error {
 	}
 	rawStr := string(rawBytes)
 
+	snap := s.concord.SnapshotActiveRuntime()
 	var entryChanged bool
 	if override.HasActive(meta.Override) {
 		entryChanged, err = s.concord.WriteActiveCompose(srcPath, meta.Override, meta.Name, rawStr)
@@ -633,12 +792,17 @@ func (s *Store) applyActiveToConcord(meta ProfileMeta) error {
 		entryChanged, err = s.concord.WriteActiveDirect(rawStr)
 	}
 	if err != nil {
+		_ = s.concord.RestoreActiveRuntime(snap)
 		return err
 	}
 
 	// Only restart if Concord's -c entry file switched between direct and compose;
 	// otherwise SIGHUP reloads the updated file/recipe in-place with ZERO downtime!
-	s.concord.ReloadOrRestart(entryChanged)
+	if err := s.concord.ReloadOrRestartChecked(entryChanged); err != nil {
+		_ = s.concord.RestoreActiveRuntime(snap)
+		s.concord.ReloadOrRestart(true)
+		return err
+	}
 	return nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -465,4 +466,155 @@ func TestSecurityHardening(t *testing.T) {
 	if _, err := netutil.ValidateExternalURL("https://sub.example.com/clash.yaml", true); err != nil {
 		t.Fatalf("expected public HTTPS URL to be allowed, got %v", err)
 	}
+}
+
+func TestWebPasswordAuthAndNetcheckEndpoints(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := config.AppConfig{
+		WebHost:           "127.0.0.1",
+		WebPort:           0,
+		DataDir:           tmpDir,
+		ConcordHome:       filepath.Join(tmpDir, "concord"),
+		ConcordBin:        "/nonexistent/concord",
+		ConcordController: "127.0.0.1:9090",
+		AutoStart:         false,
+		WebDistDir:        filepath.Join(tmpDir, "web"),
+	}
+
+	cm := concord.NewManager(cfg)
+	cm.Init()
+	ps := profiles.NewStore(cfg, cm)
+	up := updater.New(cfg, cm)
+	ss := settings.NewStore(cfg, ps, up, cm)
+	defer ss.Stop()
+	srv := server.New(cfg, cm, ps, up, ss)
+	defer srv.Stop()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Cross-origin POST /api/auth/setup must be blocked (CSRF defense)
+	reqCSRF, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"StrongPass123!"}`))
+	reqCSRF.Header.Set("Content-Type", "application/json")
+	reqCSRF.Header.Set("Origin", "https://evil.example")
+	resCSRF, err := http.DefaultClient.Do(reqCSRF)
+	if err != nil {
+		t.Fatalf("CSRF setup request failed: %v", err)
+	}
+	resCSRF.Body.Close()
+	if resCSRF.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin setup, got %d", resCSRF.StatusCode)
+	}
+
+	// 2. Same-origin POST /api/auth/setup enables web password auth and sets HttpOnly session cookie
+	jarA, _ := cookiejar.New(nil)
+	clientA := &http.Client{Jar: jarA}
+	resSetup, err := clientA.Post(ts.URL+"/api/auth/setup", "application/json", bytes.NewBufferString(`{"username":"admin","password":"StrongPass123!"}`))
+	if err != nil || resSetup.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on setup, got %v %v", resSetup, err)
+	}
+	resSetup.Body.Close()
+
+	// 3. Unauthenticated GET /api/auth/status must require auth and NOT leak username
+	resAnonStatus, err := http.Get(ts.URL + "/api/auth/status")
+	if err != nil || resAnonStatus.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/auth/status failed: %v %v", resAnonStatus, err)
+	}
+	var anonBody map[string]any
+	_ = json.NewDecoder(resAnonStatus.Body).Decode(&anonBody)
+	resAnonStatus.Body.Close()
+	if anonBody["authRequired"] != true || anonBody["authenticated"] != false {
+		t.Fatalf("unexpected anon auth status: %+v", anonBody)
+	}
+	if _, leaked := anonBody["username"]; leaked {
+		t.Fatalf("unauthenticated /api/auth/status must not leak username: %+v", anonBody)
+	}
+
+	// 4. Unauthenticated /api/system/status -> 401; cookie-authenticated clientA -> 200
+	resUnauth, err := http.Get(ts.URL + "/api/system/status")
+	if err != nil || resUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without session cookie, got %v %v", resUnauth, err)
+	}
+	resUnauth.Body.Close()
+
+	resAuth, err := clientA.Get(ts.URL + "/api/system/status")
+	if err != nil || resAuth.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with session cookie, got %v %v", resAuth, err)
+	}
+	resAuth.Body.Close()
+
+	// 5. Second device logs in, opens /api/stream WS, then clientA changes password -> device B revoked!
+	jarB, _ := cookiejar.New(nil)
+	clientB := &http.Client{Jar: jarB}
+	resLoginB, err := clientB.Post(ts.URL+"/api/auth/login", "application/json", bytes.NewBufferString(`{"username":"admin","password":"StrongPass123!","remember":true}`))
+	if err != nil || resLoginB.StatusCode != http.StatusOK {
+		t.Fatalf("login B failed: %v %v", resLoginB, err)
+	}
+	resLoginB.Body.Close()
+
+	// Open WS using clientB's session cookie
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/stream"
+	var cookieHeader string
+	for _, c := range jarB.Cookies(resLoginB.Request.URL) {
+		if cookieHeader != "" {
+			cookieHeader += "; "
+		}
+		cookieHeader += c.Name + "=" + c.Value
+	}
+	wsB, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Cookie": []string{cookieHeader}})
+	if err != nil {
+		t.Fatalf("WS dial with session cookie failed: %v", err)
+	}
+	defer wsB.Close()
+
+	// ClientA updates password -> clientA remains authenticated, clientB HTTP & WS are revoked
+	reqUpd, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/auth/account", bytes.NewBufferString(`{"currentPassword":"StrongPass123!","username":"admin","newPassword":"NewStrongPass456!"}`))
+	reqUpd.Header.Set("Content-Type", "application/json")
+	resUpd, err := clientA.Do(reqUpd)
+	if err != nil || resUpd.StatusCode != http.StatusOK {
+		t.Fatalf("account update failed: %v %v", resUpd, err)
+	}
+	resUpd.Body.Close()
+
+	resBAfter, err := clientB.Get(ts.URL + "/api/system/status")
+	if err != nil || resBAfter.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected clientB revoked (401) after password change, got %v %v", resBAfter, err)
+	}
+	resBAfter.Body.Close()
+
+	// Verify wsB is closed promptly by StreamHub.CloseOtherSessions
+	_ = wsB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		if _, _, err := wsB.ReadMessage(); err != nil {
+			break
+		}
+	}
+
+	// 6. Netcheck endpoint validates ?scope and ?site parameters cleanly
+	resBadScope, err := clientA.Get(ts.URL + "/api/tools/netcheck?scope=invalid")
+	if err != nil || resBadScope.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid netcheck scope, got %v %v", resBadScope, err)
+	}
+	resBadScope.Body.Close()
+
+	resBadSite, err := clientA.Get(ts.URL + "/api/tools/netcheck?site=UnknownSite")
+	if err != nil || resBadSite.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid netcheck site, got %v %v", resBadSite, err)
+	}
+	resBadSite.Body.Close()
+
+	// 7. Disable web password auth removes auth.json and restores open access
+	reqDis, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/auth/account", bytes.NewBufferString(`{"currentPassword":"NewStrongPass456!"}`))
+	reqDis.Header.Set("Content-Type", "application/json")
+	resDis, err := clientA.Do(reqDis)
+	if err != nil || resDis.StatusCode != http.StatusOK {
+		t.Fatalf("disable auth failed: %v %v", resDis, err)
+	}
+	resDis.Body.Close()
+
+	resOpen, err := http.Get(ts.URL + "/api/system/status")
+	if err != nil || resOpen.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after disabling web password auth, got %v %v", resOpen, err)
+	}
+	resOpen.Body.Close()
 }

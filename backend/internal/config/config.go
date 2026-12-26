@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const AppVersion = "0.1.4"
+const AppVersion = "0.1.5"
 
 // ResourceProfile captures container/host memory & CPU limits so we can protect
 // low-spec Docker boxes (<=512 MiB) without throttling capable hosts (>1 GiB).

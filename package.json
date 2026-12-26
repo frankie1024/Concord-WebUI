@@ -1,6 +1,6 @@
 {
   "name": "concord-webui",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Ultra-lightweight Alpine Docker image (Go control plane + Concord musl Rust core) & FlClash Material You WebUI (also packaged as zero-backend static external-ui)",
   "scripts": {

@@ -23,6 +23,14 @@ export interface LatencyTestConfig {
   timeout: number;
 }
 
+export interface AuthStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+  envTokenEnabled: boolean;
+  webAuthEnabled: boolean;
+  username?: string;
+}
+
 export interface ServerSettings {
   autoUpdateRuleProviders: boolean;
   autoUpdateRuleProvidersIntervalHours: number;
@@ -112,6 +120,7 @@ export interface ExitIpInfo {
   city?: string;
   isp?: string;
   asn?: string;
+  provider?: string;
   viaProxy: boolean;
 }
 
@@ -119,6 +128,8 @@ export interface SiteProbeResult {
   name: string;
   host: string;
   ok: boolean;
+  blocked?: boolean;
+  statusCode?: number;
   latencyMs: number | null;
   error?: string;
 }
@@ -410,6 +421,9 @@ export interface ProfileMeta {
   autoUpdate?: boolean;
   autoUpdateDurationMinutes?: number;
   override?: ProfileOverride;
+  lastRefreshStatus?: 'ok' | 'error' | string;
+  lastRefreshError?: string;
+  lastRefreshAt?: string;
 }
 
 export interface ProfileRuntimeResponse {

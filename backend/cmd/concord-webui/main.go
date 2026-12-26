@@ -68,7 +68,7 @@ func main() {
 		MaxHeaderBytes:    64 << 10,
 	}
 
-	warnSecurityPosture(cfg)
+	warnSecurityPosture(cfg, srv.IsAuthRequired())
 
 	// Start Concord asynchronously AFTER binding HTTP so WebUI is reachable in ~5ms!
 	if cfg.AutoStart && cm.GetStatus(false).BinaryAvailable {
@@ -112,9 +112,9 @@ func isLoopbackBindHost(host string) bool {
 	return false
 }
 
-func warnSecurityPosture(cfg config.AppConfig) {
-	if cfg.WebAuthToken == "" && !isLoopbackBindHost(cfg.WebHost) {
-		fmt.Fprintf(os.Stderr, "[concord-webui] [security] WEB_AUTH_TOKEN is empty while listening on %s:%d — set WEB_AUTH_TOKEN before exposing to untrusted networks.\n", cfg.WebHost, cfg.WebPort)
+func warnSecurityPosture(cfg config.AppConfig, webAuthEnabled bool) {
+	if !webAuthEnabled && !isLoopbackBindHost(cfg.WebHost) {
+		fmt.Fprintf(os.Stderr, "[concord-webui] [security] Web auth is disabled while listening on %s:%d — set WEB_AUTH_TOKEN or enable web password login in Settings before exposing to untrusted networks.\n", cfg.WebHost, cfg.WebPort)
 	}
 	ctrlHost := cfg.ConcordController
 	if h, _, err := net.SplitHostPort(ctrlHost); err == nil {

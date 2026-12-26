@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Copy, Download, Eye, ShieldCheck, X } from 'lucide-react';
+import { YamlEditor } from '../YamlEditor';
 import type { ProfileRuntimeResponse, ValidateResult } from '../../types';
 import { copyToClipboard, downloadTextFile, sanitizeYamlFilename } from '../../utils/browser';
 import { formatBytes } from '../../utils/format';
@@ -146,11 +147,10 @@ export const ProfileRuntimeModal: React.FC<ProfileRuntimeModalProps> = ({
           Docker 提示：<code className="font-mono">external-controller</code> 与 <code className="font-mono">secret</code> 由容器环境变量注入；如需持久修改 <code className="font-mono">mixed-port</code>、<code className="font-mono">allow-lan</code>、<code className="font-mono">dns</code> 或 <code className="font-mono">tun</code>，建议写入该配置的「扩展 → YAML 覆写」。
         </div>
 
-        <textarea
-          readOnly
+        <YamlEditor
+          title={isPreview ? '运行时预览 YAML' : '运行时生效 YAML'}
           value={runtime.content}
-          spellCheck={false}
-          className="flex-1 w-full rounded-2xl bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] p-4 font-mono text-xs leading-relaxed outline-none resize-none"
+          readOnly
         />
       </div>
     </div>

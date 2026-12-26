@@ -86,13 +86,14 @@ type ClientSub struct {
 }
 
 type muxClient struct {
-	conn      *websocket.Conn
-	sendCh    chan []byte
-	done      chan struct{}
-	closeOnce sync.Once
-	mu        sync.RWMutex
-	sub       ClientSub
-	sentFull  bool
+	conn         *websocket.Conn
+	sendCh       chan []byte
+	done         chan struct{}
+	closeOnce    sync.Once
+	sessionToken string
+	mu           sync.RWMutex
+	sub          ClientSub
+	sentFull     bool
 }
 
 func (c *muxClient) close() {
@@ -209,7 +210,46 @@ func (h *StreamHub) Stop() {
 	h.streamMu.Unlock()
 }
 
+// CloseSession terminates all active mux WebSocket connections authenticated with sessionToken.
+func (h *StreamHub) CloseSession(sessionToken string) {
+	if sessionToken == "" {
+		return
+	}
+	h.mu.RLock()
+	var victims []*muxClient
+	for c := range h.clients {
+		if c.sessionToken == sessionToken {
+			victims = append(victims, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range victims {
+		c.close()
+		_ = c.conn.Close()
+	}
+}
+
+// CloseOtherSessions terminates all cookie-authenticated mux WebSocket connections except keepToken.
+func (h *StreamHub) CloseOtherSessions(keepToken string) {
+	h.mu.RLock()
+	var victims []*muxClient
+	for c := range h.clients {
+		if c.sessionToken != "" && c.sessionToken != keepToken {
+			victims = append(victims, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range victims {
+		c.close()
+		_ = c.conn.Close()
+	}
+}
+
 func (h *StreamHub) ServeMuxWS(w http.ResponseWriter, r *http.Request) {
+	h.ServeMuxWSWithSession(w, r, "")
+}
+
+func (h *StreamHub) ServeMuxWSWithSession(w http.ResponseWriter, r *http.Request, sessionToken string) {
 	h.mu.RLock()
 	tooMany := len(h.clients) >= maxWSClients
 	h.mu.RUnlock()
@@ -225,10 +265,11 @@ func (h *StreamHub) ServeMuxWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(wsMaxReadBytes)
 
 	client := &muxClient{
-		conn:   conn,
-		sendCh: make(chan []byte, 64),
-		done:   make(chan struct{}),
-		sub:    ClientSub{Status: true},
+		conn:         conn,
+		sendCh:       make(chan []byte, 64),
+		done:         make(chan struct{}),
+		sessionToken: sessionToken,
+		sub:          ClientSub{Status: true},
 	}
 
 	h.mu.Lock()
