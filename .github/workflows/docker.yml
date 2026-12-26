@@ -315,6 +315,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Sync Docker Hub description and README
+        if: github.event_name != 'pull_request' && github.event_name != 'schedule' && steps.dockerhub.outputs.enabled == 'true'
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ steps.dockerhub.outputs.image }}
+          short-description: '~28MB Alpine Docker & Material You WebUI for Concord (FlClash Rust core) + ~10MB Go control plane'
+          readme-filepath: ./README.md
+          enable-url-completion: true
+
       - name: Write build summary
         if: github.event_name != 'pull_request'
         shell: bash

@@ -2,7 +2,29 @@
   "name": "concord-webui",
   "version": "0.1.5",
   "private": true,
-  "description": "Ultra-lightweight Alpine Docker image (Go control plane + Concord musl Rust core) & FlClash Material You WebUI (also packaged as zero-backend static external-ui)",
+  "description": "Ultra-lightweight (~28MB compressed) Alpine Docker & Material You WebUI for Concord (FlClash Rust proxy core), with ~10MB Go control plane and ~160KB static external-ui",
+  "homepage": "https://github.com/frankie1024/Concord-WebUI#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/frankie1024/Concord-WebUI.git"
+  },
+  "license": "MIT",
+  "keywords": [
+    "concord",
+    "flclash",
+    "clash",
+    "mihomo",
+    "clash-webui",
+    "clash-dashboard",
+    "external-ui",
+    "rust-proxy",
+    "docker",
+    "alpine",
+    "material-you",
+    "self-hosted",
+    "nas",
+    "homelab"
+  ],
   "scripts": {
     "install:all": "npm --prefix web install",
     "dev:go": "cd backend && go run ./cmd/concord-webui",

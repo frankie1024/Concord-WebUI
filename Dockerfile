@@ -89,8 +89,10 @@ RUN --mount=type=secret,id=github_token \
 
 FROM alpine:3.21 AS runtime
 LABEL org.opencontainers.image.title="Concord WebUI"
+LABEL org.opencontainers.image.url="https://github.com/frankie1024/Concord-WebUI"
 LABEL org.opencontainers.image.source="https://github.com/frankie1024/Concord-WebUI"
-LABEL org.opencontainers.image.description="Ultra-lightweight Alpine Docker image (~50MB) with Go control plane, Concord musl Rust core, and FlClash Material You WebUI"
+LABEL org.opencontainers.image.documentation="https://github.com/frankie1024/Concord-WebUI#readme"
+LABEL org.opencontainers.image.description="Ultra-lightweight (~28MB compressed) Alpine Docker image & Material You WebUI for Concord (FlClash Rust proxy core) with Go control plane (~10MB RSS)"
 LABEL org.opencontainers.image.licenses="MIT"
 
 RUN apk add --no-cache ca-certificates tzdata iproute2 iptables libgcc libstdc++ \

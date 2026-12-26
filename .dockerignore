@@ -11,3 +11,5 @@ concord-webui-static.tar.gz
 *.log
 *.tsbuildinfo
 .DS_Store
+assets
+README*.md
