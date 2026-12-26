@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -49,6 +50,7 @@ func main() {
 	}
 
 	cfg := config.Load()
+	updater.MaybeExecManagedApp(cfg)
 	_ = os.MkdirAll(cfg.DataDir, 0o755)
 
 	cm := concord.NewManager(cfg)
@@ -56,8 +58,9 @@ func main() {
 
 	ps := profiles.NewStore(cfg, cm)
 	up := updater.New(cfg, cm)
-	ss := settings.NewStore(cfg, ps, up, cm)
-	srv := server.New(cfg, cm, ps, up, ss)
+	appUp := updater.NewAppUpdater(cfg, cm)
+	ss := settings.NewStore(cfg, ps, up, appUp, cm)
+	srv := server.New(cfg, cm, ps, up, appUp, ss)
 
 	addr := fmt.Sprintf("%s:%d", cfg.WebHost, cfg.WebPort)
 	httpServer := &http.Server{
@@ -67,6 +70,31 @@ func main() {
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+
+	var shutdownOnce sync.Once
+	gracefulShutdown := func() {
+		shutdownOnce.Do(func() {
+			ss.Stop()
+			srv.Stop()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = httpServer.Shutdown(ctx)
+			cm.Stop()
+		})
+	}
+
+	appUp.SetRestartHandler(func(targetBin string, nextEnv []string) error {
+		if st, err := os.Stat(targetBin); err != nil || st.IsDir() {
+			return fmt.Errorf("target binary unavailable: %s", targetBin)
+		}
+		fmt.Printf("[concord-webui] Performing in-place restart into %s...\n", targetBin)
+		gracefulShutdown()
+		if err := updater.ExecSelf(targetBin, nextEnv); err != nil {
+			fmt.Fprintf(os.Stderr, "[concord-webui] In-place exec failed after shutdown (%v); exiting for supervisor restart\n", err)
+			os.Exit(1)
+		}
+		return nil
+	})
 
 	warnSecurityPosture(cfg, srv.IsAuthRequired())
 
@@ -92,13 +120,7 @@ func main() {
 	sig := <-sigCh
 	fmt.Printf("[concord-webui] Received %s, shutting down...\n", sig)
 
-	ss.Stop()
-	srv.Stop()
-	cm.Stop()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = httpServer.Shutdown(ctx)
+	gracefulShutdown()
 }
 
 func isLoopbackBindHost(host string) bool {

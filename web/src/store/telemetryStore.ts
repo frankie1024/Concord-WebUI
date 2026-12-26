@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type {
   ActiveConnection,
+  AppUpdateState,
   ConnectionsDelta,
   ConnectionsSnapshot,
   CoreUpdateState,
@@ -27,6 +28,7 @@ export type TelemetrySlice =
   | 'trafficAnalytics'
   | 'logs'
   | 'coreUpdate'
+  | 'appUpdate'
   | 'pageCache';
 
 export interface TrafficState {
@@ -164,6 +166,7 @@ class TelemetryStore {
     trafficAnalytics: new Set(),
     logs: new Set(),
     coreUpdate: new Set(),
+    appUpdate: new Set(),
     pageCache: new Set(),
   };
 
@@ -213,8 +216,9 @@ class TelemetryStore {
   private coreOutputConsumerCount = 0;
   private coreOutputConsumerListeners = new Set<() => void>();
 
-  // Core update pushed via WS (eliminates 700ms polling!)
+  // Core & App updates pushed via WS (eliminates 700ms polling!)
   private coreUpdateState: CoreUpdateState | null = null;
+  private appUpdateState: AppUpdateState | null = null;
 
   // Cross-page SWR cache (0ms tab switch, prevents netcheck storms!)
   private pageCache: PageCacheState = {
@@ -318,6 +322,7 @@ class TelemetryStore {
   getTrafficAnalytics = (): TrafficAnalytics => this.analyticsSnapshot;
   getLogs = (): LogsState => this.logsState;
   getCoreUpdate = (): CoreUpdateState | null => this.coreUpdateState;
+  getAppUpdate = (): AppUpdateState | null => this.appUpdateState;
   getPageCache = (): PageCacheState => this.pageCache;
 
   // --- Mutators ---
@@ -699,6 +704,11 @@ class TelemetryStore {
     this.emit('coreUpdate');
   }
 
+  setAppUpdate(state: AppUpdateState | null): void {
+    this.appUpdateState = state;
+    this.emit('appUpdate');
+  }
+
   // --- Page SWR Cache ---
   setProxiesCache(proxiesMap: Record<string, ProxyItem>, providers?: ProxyProvider[]): void {
     this.pageCache = {
@@ -819,6 +829,13 @@ export function useCoreUpdatePush(): CoreUpdateState | null {
   return useSyncExternalStore(
     (cb) => telemetryStore.subscribe('coreUpdate', cb),
     telemetryStore.getCoreUpdate
+  );
+}
+
+export function useAppUpdatePush(): AppUpdateState | null {
+  return useSyncExternalStore(
+    (cb) => telemetryStore.subscribe('appUpdate', cb),
+    telemetryStore.getAppUpdate
   );
 }
 

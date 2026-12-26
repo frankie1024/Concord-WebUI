@@ -27,6 +27,10 @@ type ServerSettings struct {
 	AutoUpdateCoreIntervalHours          int     `json:"autoUpdateCoreIntervalHours"`
 	LastCoreCheckAt                      *string `json:"lastCoreCheckAt"`
 	LastCoreUpdateAt                     *string `json:"lastCoreUpdateAt"`
+	AutoUpdateApp                        bool    `json:"autoUpdateApp"`
+	AutoUpdateAppIntervalHours           int     `json:"autoUpdateAppIntervalHours"`
+	LastAppCheckAt                       *string `json:"lastAppCheckAt"`
+	LastAppUpdateAt                      *string `json:"lastAppUpdateAt"`
 	CoreUpdateUseProxy                   bool    `json:"coreUpdateUseProxy"`
 	GithubProxyURL                       string  `json:"githubProxyUrl"`
 }
@@ -36,6 +40,8 @@ type Patch struct {
 	AutoUpdateRuleProvidersIntervalHours *int    `json:"autoUpdateRuleProvidersIntervalHours"`
 	AutoUpdateCore                       *bool   `json:"autoUpdateCore"`
 	AutoUpdateCoreIntervalHours          *int    `json:"autoUpdateCoreIntervalHours"`
+	AutoUpdateApp                        *bool   `json:"autoUpdateApp"`
+	AutoUpdateAppIntervalHours           *int    `json:"autoUpdateAppIntervalHours"`
 	CoreUpdateUseProxy                   *bool   `json:"coreUpdateUseProxy"`
 	GithubProxyURL                       *string `json:"githubProxyUrl"`
 }
@@ -46,36 +52,41 @@ func defaultSettings() ServerSettings {
 		AutoUpdateRuleProvidersIntervalHours: 24,
 		AutoUpdateCore:                       false,
 		AutoUpdateCoreIntervalHours:          12,
+		AutoUpdateApp:                        false,
+		AutoUpdateAppIntervalHours:           24,
 		CoreUpdateUseProxy:                   true,
 		GithubProxyURL:                       "",
 	}
 }
 
 type Store struct {
-	cfg      config.AppConfig
-	filePath string
-	profiles *profiles.Store
-	updater  *updater.Updater
-	concord  *concord.Manager
+	cfg        config.AppConfig
+	filePath   string
+	profiles   *profiles.Store
+	updater    *updater.Updater
+	appUpdater *updater.AppUpdater
+	concord    *concord.Manager
 
-	mu                      sync.RWMutex
-	settings                ServerSettings
-	runningProfileUpdate    bool
-	runningRuleUpdate       bool
-	lastRuleAttempt         time.Time
-	runningCoreUpdate       bool
-	onChange                func(ServerSettings)
-	stopCh                  chan struct{}
-	stopOnce                sync.Once
-	httpClient              *http.Client
+	mu                   sync.RWMutex
+	settings             ServerSettings
+	runningProfileUpdate bool
+	runningRuleUpdate    bool
+	lastRuleAttempt      time.Time
+	runningCoreUpdate    bool
+	runningAppUpdate     bool
+	onChange             func(ServerSettings)
+	stopCh               chan struct{}
+	stopOnce             sync.Once
+	httpClient           *http.Client
 }
 
-func NewStore(cfg config.AppConfig, ps *profiles.Store, up *updater.Updater, cm *concord.Manager) *Store {
+func NewStore(cfg config.AppConfig, ps *profiles.Store, up *updater.Updater, appUp *updater.AppUpdater, cm *concord.Manager) *Store {
 	s := &Store{
 		cfg:        cfg,
 		filePath:   filepath.Join(cfg.DataDir, "settings.json"),
 		profiles:   ps,
 		updater:    up,
+		appUpdater: appUp,
 		concord:    cm,
 		stopCh:     make(chan struct{}),
 		httpClient: &http.Client{Timeout: 30 * time.Second},
@@ -84,6 +95,9 @@ func NewStore(cfg config.AppConfig, ps *profiles.Store, up *updater.Updater, cm 
 	s.syncUpdaterOptions()
 	if s.updater != nil {
 		s.updater.SetOnUpdateSuccess(func() { s.RecordCoreUpdate("") })
+	}
+	if s.appUpdater != nil {
+		s.appUpdater.SetOnUpdateSuccess(func() { s.RecordAppUpdate("") })
 	}
 	go s.runSchedulers()
 	return s
@@ -153,6 +167,18 @@ func (s *Store) Update(p Patch) (ServerSettings, error) {
 		}
 		s.settings.AutoUpdateCoreIntervalHours = h
 	}
+	if p.AutoUpdateApp != nil {
+		s.settings.AutoUpdateApp = *p.AutoUpdateApp
+	}
+	if p.AutoUpdateAppIntervalHours != nil {
+		h := *p.AutoUpdateAppIntervalHours
+		if h < 1 {
+			h = 1
+		} else if h > 720 {
+			h = 720
+		}
+		s.settings.AutoUpdateAppIntervalHours = h
+	}
 	if p.CoreUpdateUseProxy != nil {
 		s.settings.CoreUpdateUseProxy = *p.CoreUpdateUseProxy
 	}
@@ -197,24 +223,53 @@ func (s *Store) RecordCoreUpdate(updatedAt string) {
 	s.notifyChange(cur)
 }
 
-func (s *Store) syncUpdaterOptions() {
-	if s.updater == nil {
-		return
+func (s *Store) RecordAppCheck(checkedAt string) {
+	if checkedAt == "" {
+		checkedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	s.mu.Lock()
+	s.settings.LastAppCheckAt = &checkedAt
+	s.saveLocked()
+	cur := s.settings
+	s.mu.Unlock()
+	s.notifyChange(cur)
+}
+
+func (s *Store) RecordAppUpdate(updatedAt string) {
+	if updatedAt == "" {
+		updatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	s.mu.Lock()
+	s.settings.LastAppUpdateAt = &updatedAt
+	s.saveLocked()
+	cur := s.settings
+	s.mu.Unlock()
+	s.notifyChange(cur)
+}
+
+func (s *Store) syncUpdaterOptions() {
 	cur := s.Get()
-	s.updater.SetOptions(updater.Options{
+	opts := updater.Options{
 		UseProxy:       cur.CoreUpdateUseProxy,
 		GithubProxyURL: cur.GithubProxyURL,
-	})
+	}
+	if s.updater != nil {
+		s.updater.SetOptions(opts)
+	}
+	if s.appUpdater != nil {
+		s.appUpdater.SetOptions(opts)
+	}
 }
 
 func (s *Store) runSchedulers() {
 	// Gentle staggered startup checks
 	tCore := time.NewTimer(15 * time.Second)
+	tApp := time.NewTimer(20 * time.Second)
 	tProf := time.NewTimer(60 * time.Second)
 	tRule := time.NewTimer(75 * time.Second)
 	ticker := time.NewTicker(5 * time.Minute)
 	defer tCore.Stop()
+	defer tApp.Stop()
 	defer tProf.Stop()
 	defer tRule.Stop()
 	defer ticker.Stop()
@@ -225,6 +280,8 @@ func (s *Store) runSchedulers() {
 			return
 		case <-tCore.C:
 			go s.tickCoreCheck(false)
+		case <-tApp.C:
+			go s.tickAppCheck(false)
 		case <-tProf.C:
 			go s.tickProfilesAutoUpdate()
 		case <-tRule.C:
@@ -233,6 +290,7 @@ func (s *Store) runSchedulers() {
 			go s.tickProfilesAutoUpdate()
 			go s.tickRuleProvidersAutoUpdate()
 			go s.tickCoreCheck(true)
+			go s.tickAppCheck(true)
 		}
 	}
 }
@@ -452,6 +510,53 @@ func (s *Store) tickCoreCheck(respectInterval bool) {
 		if err == nil && res.Phase == "success" {
 			s.RecordCoreUpdate("")
 		}
+	}
+}
+
+func (s *Store) tickAppCheck(respectInterval bool) {
+	if s.appUpdater == nil || s.appUpdater.IsBusy() {
+		return
+	}
+	s.mu.Lock()
+	if s.runningAppUpdate {
+		s.mu.Unlock()
+		return
+	}
+	cur := s.settings
+	hours := 6
+	if cur.AutoUpdateApp {
+		hours = cur.AutoUpdateAppIntervalHours
+	}
+	if respectInterval && cur.LastAppCheckAt != nil {
+		if ts, err := time.Parse(time.RFC3339, *cur.LastAppCheckAt); err == nil && time.Since(ts) < time.Duration(hours)*time.Hour {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.runningAppUpdate = true
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		s.runningAppUpdate = false
+		s.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	state, err := s.appUpdater.CheckForUpdates(ctx)
+	cancel()
+	if err != nil {
+		return
+	}
+	checkedAt := ""
+	if state.LastCheckedAt != nil {
+		checkedAt = *state.LastCheckedAt
+	}
+	s.RecordAppCheck(checkedAt)
+
+	if !s.cfg.DisableAppUpdater && cur.AutoUpdateApp && state.UpdateAvailable && state.Supported && state.LatestRelease != nil && state.LatestRelease.DownloadURL != nil {
+		fmt.Printf("[concord-webui] Auto-updating Concord WebUI to %s...\n", state.LatestRelease.Tag)
+		_, _ = s.appUpdater.StartUpdateAsync("")
 	}
 }
 

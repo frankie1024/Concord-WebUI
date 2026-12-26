@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { ApiClient } from '../api/client';
 import type {
+  AppUpdateState,
   AuthStatus,
   ConcordConfig,
   ConcordVersion,
@@ -663,6 +664,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             case 'core_update': {
               telemetryStore.setCoreUpdate((msg.data as CoreUpdateState) || null);
+              break;
+            }
+            case 'app_update': {
+              telemetryStore.setAppUpdate((msg.data as AppUpdateState) || null);
               break;
             }
             case 'concord_state': {

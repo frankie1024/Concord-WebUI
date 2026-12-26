@@ -202,9 +202,10 @@ func TestEndToEndServerProxyCompressionAndMuxDeltaWS(t *testing.T) {
 	cm.Init()
 	ps := profiles.NewStore(cfg, cm)
 	up := updater.New(cfg, cm)
-	ss := settings.NewStore(cfg, ps, up, cm)
+	appUp := updater.NewAppUpdater(cfg, cm)
+	ss := settings.NewStore(cfg, ps, up, appUp, cm)
 	defer ss.Stop()
-	srv := server.New(cfg, cm, ps, up, ss)
+	srv := server.New(cfg, cm, ps, up, appUp, ss)
 	defer srv.Stop()
 
 	ts := httptest.NewServer(srv.Handler())
@@ -339,15 +340,17 @@ func TestSecurityHardening(t *testing.T) {
 		WebAuthToken:       "my-strong-token",
 		WebDistDir:         webDir,
 		DisableCoreUpdater: true,
+		DisableAppUpdater:  true,
 	}
 
 	cm := concord.NewManager(cfg)
 	cm.Init()
 	ps := profiles.NewStore(cfg, cm)
 	up := updater.New(cfg, cm)
-	ss := settings.NewStore(cfg, ps, up, cm)
+	appUp := updater.NewAppUpdater(cfg, cm)
+	ss := settings.NewStore(cfg, ps, up, appUp, cm)
 	defer ss.Stop()
-	srv := server.New(cfg, cm, ps, up, ss)
+	srv := server.New(cfg, cm, ps, up, appUp, ss)
 	defer srv.Stop()
 
 	ts := httptest.NewServer(srv.Handler())
@@ -401,7 +404,7 @@ func TestSecurityHardening(t *testing.T) {
 		conn.Close()
 	}
 
-	// 5. DISABLE_CORE_UPDATER=true blocks apply & rollback with 403
+	// 5. DISABLE_CORE_UPDATER=true & DISABLE_APP_UPDATER=true block apply & rollback with 403
 	reqApply, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/core/update/apply", bytes.NewBufferString(`{}`))
 	reqApply.Header.Set("Authorization", "Bearer my-strong-token")
 	resApply, err := http.DefaultClient.Do(reqApply)
@@ -412,6 +415,25 @@ func TestSecurityHardening(t *testing.T) {
 	if resApply.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 when DISABLE_CORE_UPDATER=true, got %d", resApply.StatusCode)
 	}
+
+	reqAppApply, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/app/update/apply", bytes.NewBufferString(`{}`))
+	reqAppApply.Header.Set("Authorization", "Bearer my-strong-token")
+	resAppApply, err := http.DefaultClient.Do(reqAppApply)
+	if err != nil {
+		t.Fatalf("POST app/update/apply failed: %v", err)
+	}
+	resAppApply.Body.Close()
+	if resAppApply.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when DISABLE_APP_UPDATER=true, got %d", resAppApply.StatusCode)
+	}
+
+	reqAppStatus, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/app/update/status", nil)
+	reqAppStatus.Header.Set("Authorization", "Bearer my-strong-token")
+	resAppStatus, err := http.DefaultClient.Do(reqAppStatus)
+	if err != nil || resAppStatus.StatusCode != http.StatusOK {
+		t.Fatalf("GET app/update/status failed: %v %v", resAppStatus, err)
+	}
+	resAppStatus.Body.Close()
 
 	// 6a. Bare missing-token SPA boot polls MUST NOT trip 429 lockout
 	for i := 0; i < 25; i++ {
@@ -485,9 +507,10 @@ func TestWebPasswordAuthAndNetcheckEndpoints(t *testing.T) {
 	cm.Init()
 	ps := profiles.NewStore(cfg, cm)
 	up := updater.New(cfg, cm)
-	ss := settings.NewStore(cfg, ps, up, cm)
+	appUp := updater.NewAppUpdater(cfg, cm)
+	ss := settings.NewStore(cfg, ps, up, appUp, cm)
 	defer ss.Stop()
-	srv := server.New(cfg, cm, ps, up, ss)
+	srv := server.New(cfg, cm, ps, up, appUp, ss)
 	defer srv.Stop()
 
 	ts := httptest.NewServer(srv.Handler())

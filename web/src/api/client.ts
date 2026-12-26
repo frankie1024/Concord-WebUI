@@ -1,4 +1,5 @@
 import type {
+  AppUpdateState,
   AuthStatus,
   BufferedCoreLog,
   ConcordConfig,
@@ -220,6 +221,41 @@ export class ApiClient {
       method: 'POST',
       headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ target }),
+    });
+  }
+
+  getAppUpdateStatus(): Promise<AppUpdateState> {
+    return this.requestJson<AppUpdateState>('/api/app/update/status', {
+      headers: this.serverHeaders(),
+    });
+  }
+
+  checkAppUpdate(): Promise<AppUpdateState> {
+    return this.requestJson<AppUpdateState>('/api/app/update/check', {
+      method: 'POST',
+      headers: this.serverHeaders(),
+    });
+  }
+
+  applyAppUpdate(tag?: string): Promise<AppUpdateState> {
+    return this.requestJson<AppUpdateState>('/api/app/update/apply', {
+      method: 'POST',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(tag ? { tag } : {}),
+    });
+  }
+
+  rollbackAppUpdate(target: 'backup' | 'bundled' = 'backup'): Promise<AppUpdateState> {
+    return this.requestJson<AppUpdateState>('/api/app/update/rollback', {
+      method: 'POST',
+      headers: this.serverHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ target }),
+    });
+  }
+
+  checkHealth(): Promise<{ ok: boolean; service: string; version: string }> {
+    return this.requestJson<{ ok: boolean; service: string; version: string }>('/api/health', {
+      cache: 'no-store',
     });
   }
 

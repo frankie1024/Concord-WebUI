@@ -37,6 +37,7 @@ type AppConfig struct {
 	MemoryLimitOverride       uint64 // CONCORD_MEMORY_LIMIT (bytes, 0 = auto)
 	MemoryWatchdogEnv         string // "true", "false", or "" (auto)
 	DisableCoreUpdater        bool   // DISABLE_CORE_UPDATER=true
+	DisableAppUpdater         bool   // DISABLE_APP_UPDATER=true
 	BlockPrivateSubscriptions bool   // BLOCK_PRIVATE_SUBSCRIPTIONS=true
 	Resources                 ResourceProfile
 }
@@ -249,6 +250,7 @@ func Load() AppConfig {
 	}
 
 	disableCoreUpdater := strings.EqualFold(strings.TrimSpace(os.Getenv("DISABLE_CORE_UPDATER")), "true")
+	disableAppUpdater := strings.EqualFold(strings.TrimSpace(os.Getenv("DISABLE_APP_UPDATER")), "true")
 	blockPrivateSubs := strings.EqualFold(strings.TrimSpace(os.Getenv("BLOCK_PRIVATE_SUBSCRIPTIONS")), "true")
 
 	res := DetectResources()
@@ -268,6 +270,7 @@ func Load() AppConfig {
 		MemoryLimitOverride:       parseMemoryEnv(os.Getenv("CONCORD_MEMORY_LIMIT")),
 		MemoryWatchdogEnv:         strings.ToLower(strings.TrimSpace(os.Getenv("CONCORD_MEMORY_WATCHDOG"))),
 		DisableCoreUpdater:        disableCoreUpdater,
+		DisableAppUpdater:         disableAppUpdater,
 		BlockPrivateSubscriptions: blockPrivateSubs,
 		Resources:                 res,
 	}

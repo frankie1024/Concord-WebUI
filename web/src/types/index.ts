@@ -39,6 +39,10 @@ export interface ServerSettings {
   autoUpdateCoreIntervalHours: number;
   lastCoreCheckAt: string | null;
   lastCoreUpdateAt: string | null;
+  autoUpdateApp: boolean;
+  autoUpdateAppIntervalHours: number;
+  lastAppCheckAt: string | null;
+  lastAppUpdateAt: string | null;
   coreUpdateUseProxy: boolean;
   githubProxyUrl: string;
 }
@@ -92,6 +96,48 @@ export interface CoreUpdateState {
   lastCheckedAt: string | null;
   supported: boolean;
   targetAssetSuffix: string | null;
+}
+
+export type AppUpdatePhase = CoreUpdatePhase;
+
+export interface AppReleaseInfo {
+  tag: string;
+  name: string;
+  publishedAt: string;
+  htmlUrl: string;
+  body: string;
+  prerelease: boolean;
+  assetName: string | null;
+  assetSize: number | null;
+  downloadUrl: string | null;
+  assetDigest: string | null;
+  sha256SumsUrl: string | null;
+}
+
+export interface AppUpdateState {
+  phase: AppUpdatePhase;
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+  error: string | null;
+  targetTag: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  currentVersion: string;
+  currentReleaseTag: string;
+  currentPublishedAt: string | null;
+  appSource: 'managed' | 'bundled';
+  bundledVersion: string;
+  hasBackup: boolean;
+  backupReleaseTag: string | null;
+  latestRelease: AppReleaseInfo | null;
+  availableReleases: AppReleaseInfo[];
+  updateAvailable: boolean;
+  lastCheckedAt: string | null;
+  supported: boolean;
+  disabled: boolean;
+  targetAssetName: string | null;
 }
 
 export interface TrafficBucket {
@@ -209,6 +255,9 @@ export interface CoreStatus {
   coreUpdateAvailable?: boolean;
   latestCoreTag?: string | null;
   coreUpdatePhase?: CoreUpdatePhase;
+  appUpdateAvailable?: boolean;
+  latestAppTag?: string | null;
+  appUpdatePhase?: AppUpdatePhase;
 }
 
 export interface ConcordVersion {

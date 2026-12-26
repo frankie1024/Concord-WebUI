@@ -56,6 +56,9 @@ type SystemStatusResponse struct {
 	CoreUpdateAvailable     bool                    `json:"coreUpdateAvailable"`
 	LatestCoreTag           *string                 `json:"latestCoreTag"`
 	CoreUpdatePhase         string                  `json:"coreUpdatePhase"`
+	AppUpdateAvailable      bool                    `json:"appUpdateAvailable"`
+	LatestAppTag            *string                 `json:"latestAppTag"`
+	AppUpdatePhase          string                  `json:"appUpdatePhase"`
 }
 
 type Server struct {
@@ -63,6 +66,7 @@ type Server struct {
 	concord      *concord.Manager
 	profiles     *profiles.Store
 	updater      *updater.Updater
+	appUpdater   *updater.AppUpdater
 	settings     *settings.Store
 	concordProxy http.Handler
 	hub          *proxy.StreamHub
@@ -164,6 +168,7 @@ func New(
 	cm *concord.Manager,
 	ps *profiles.Store,
 	up *updater.Updater,
+	appUp *updater.AppUpdater,
 	ss *settings.Store,
 ) *Server {
 	authStore, err := auth.NewStore(cfg.DataDir)
@@ -177,6 +182,7 @@ func New(
 		concord:      cm,
 		profiles:     ps,
 		updater:      up,
+		appUpdater:   appUp,
 		settings:     ss,
 		concordProxy: proxy.NewConcordHTTPProxy(cm),
 		cachedCaps:   detectEnvironmentCapabilitiesOnce(cfg),
@@ -204,6 +210,12 @@ func New(
 		s.hub.BroadcastCoreUpdate(st)
 		s.hub.BroadcastStatus()
 	})
+	if appUp != nil {
+		appUp.SetOnStateChange(func(st updater.AppUpdateState) {
+			s.hub.BroadcastAppUpdate(st)
+			s.hub.BroadcastStatus()
+		})
+	}
 
 	s.handler = s.buildHandler()
 	return s
@@ -312,6 +324,12 @@ func readProcessRSSBytes() uint64 {
 func (s *Server) buildSystemStatus(includeOutput bool) SystemStatusResponse {
 	active := s.profiles.GetActive()
 	updAvail, latestTag, updPhase := s.updater.GetSummary()
+	var appUpdAvail bool
+	var latestAppTag *string
+	appUpdPhase := "idle"
+	if s.appUpdater != nil {
+		appUpdAvail, latestAppTag, appUpdPhase = s.appUpdater.GetSummary()
+	}
 
 	resp := SystemStatusResponse{
 		CoreStatus:          s.concord.GetStatus(includeOutput),
@@ -323,6 +341,9 @@ func (s *Server) buildSystemStatus(includeOutput bool) SystemStatusResponse {
 		CoreUpdateAvailable: updAvail,
 		LatestCoreTag:       latestTag,
 		CoreUpdatePhase:     updPhase,
+		AppUpdateAvailable:  appUpdAvail,
+		LatestAppTag:        latestAppTag,
+		AppUpdatePhase:      appUpdPhase,
 	}
 	if active != nil {
 		id := active.ID
@@ -760,6 +781,76 @@ func (s *Server) buildHandler() http.Handler {
 			target = "bundled"
 		}
 		st, err := s.updater.Rollback(target)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	}))
+
+	// Concord WebUI self-updater
+	mux.HandleFunc("GET /api/app/update/status", s.withAuth(func(w http.ResponseWriter, _ *http.Request) {
+		if s.appUpdater == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "App updater is unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.appUpdater.GetState())
+	}))
+	mux.HandleFunc("POST /api/app/update/check", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s.appUpdater == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "App updater is unavailable"})
+			return
+		}
+		st, err := s.appUpdater.CheckForUpdates(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		checkedAt := ""
+		if st.LastCheckedAt != nil {
+			checkedAt = *st.LastCheckedAt
+		}
+		s.settings.RecordAppCheck(checkedAt)
+		writeJSON(w, http.StatusOK, st)
+	}))
+	mux.HandleFunc("POST /api/app/update/apply", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.DisableAppUpdater {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "WebUI online updater is disabled by DISABLE_APP_UPDATER"})
+			return
+		}
+		if s.appUpdater == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "App updater is unavailable"})
+			return
+		}
+		var body struct {
+			Tag string `json:"tag"`
+		}
+		_ = readJSONBody(r, &body)
+		st, err := s.appUpdater.StartUpdateAsync(body.Tag)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, st)
+	}))
+	mux.HandleFunc("POST /api/app/update/rollback", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.DisableAppUpdater {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "WebUI online updater is disabled by DISABLE_APP_UPDATER"})
+			return
+		}
+		if s.appUpdater == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "App updater is unavailable"})
+			return
+		}
+		var body struct {
+			Target string `json:"target"`
+		}
+		_ = readJSONBody(r, &body)
+		target := "backup"
+		if body.Target == "bundled" {
+			target = "bundled"
+		}
+		st, err := s.appUpdater.Rollback(target)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": st})
 			return

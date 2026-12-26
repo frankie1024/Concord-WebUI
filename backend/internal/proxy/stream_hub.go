@@ -727,6 +727,18 @@ func (h *StreamHub) BroadcastCoreUpdate(st any) {
 	h.mu.RUnlock()
 }
 
+func (h *StreamHub) BroadcastAppUpdate(st any) {
+	b, err := json.Marshal(map[string]any{"type": "app_update", "data": st})
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	for c := range h.clients {
+		c.trySend(b)
+	}
+	h.mu.RUnlock()
+}
+
 func (h *StreamHub) fetchConcordStateFrame() []byte {
 	base := h.concord.GetUpstreamBaseURL()
 	sec := h.concord.GetUpstreamSecret()

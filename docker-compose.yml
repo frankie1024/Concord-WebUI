@@ -21,6 +21,7 @@ services:
       - WEB_AUTH_TOKEN=                    # 可选：为 WebUI 与管理接口设置访问令牌（公网/多人局域网强烈建议设置）
       - AUTO_START=true                    # 容器启动时自动启动 Concord Rust 内核
       # - DISABLE_CORE_UPDATER=true        # 可选：高安全部署下禁用面板内内核在线更新
+      # - DISABLE_APP_UPDATER=true         # 可选：高安全部署下禁用面板内 WebUI 在线热更新
       # - BLOCK_PRIVATE_SUBSCRIPTIONS=true # 可选：禁止订阅链接访问局域网/回环 IP（本地 Sub-Store 用户请勿开启）
       # - CONCORD_MEMORY_LIMIT=256MiB      # 可选：手动设置 Concord 内存上限（仅 <=512MiB 低配容器会自动启用）
     volumes:
