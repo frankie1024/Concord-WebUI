@@ -17,19 +17,19 @@ export const CustomCheckbox: React.FC<CustomCheckboxProps> = ({
   className = '',
 }) => {
   return (
-    <span className={`relative inline-flex items-center justify-center shrink-0 ${className}`}>
+    <span className={`relative inline-flex items-center justify-center w-4 h-4 shrink-0 ${className}`}>
       <input
         type="checkbox"
         checked={checked}
         disabled={disabled}
         aria-label={ariaLabel}
         onChange={(e) => onChange(e.target.checked)}
-        className="sr-only peer"
+        className="absolute inset-0 w-full h-full opacity-0 m-0 peer cursor-pointer disabled:cursor-not-allowed"
       />
       <span
         aria-hidden="true"
-        className={`w-4 h-4 rounded-[5px] border flex items-center justify-center transition-colors duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--md-primary)]/45 ${
-          disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+        className={`pointer-events-none w-4 h-4 rounded-[5px] border flex items-center justify-center transition-colors duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--md-primary)]/45 ${
+          disabled ? 'opacity-40' : ''
         }`}
         style={
           checked

@@ -24,10 +24,10 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   const thumbSize = isMd ? 'w-4 h-4' : 'w-3.5 h-3.5';
   const thumbShift = isMd
     ? checked
-      ? 'translate-x-[22px]'
+      ? 'translate-x-[23px]'
       : 'translate-x-[3px]'
     : checked
-      ? 'translate-x-[17px]'
+      ? 'translate-x-[18px]'
       : 'translate-x-[2px]';
 
   const trackStyle: React.CSSProperties = checked

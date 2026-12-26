@@ -6,7 +6,7 @@ const escapeStack: EscapeHandler[] = [];
 let listening = false;
 
 function handleGlobalKeyDown(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || e.defaultPrevented) return;
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   const top = escapeStack[escapeStack.length - 1];
   if (top) {
     e.preventDefault();

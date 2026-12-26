@@ -55,7 +55,18 @@ export function CustomSelect<T extends string | number = string>({
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const selectedIndex = options.findIndex((o) => o.value === value);
-  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : options[0];
+  const selectedLabel =
+    selectedIndex >= 0
+      ? options[selectedIndex].label
+      : value !== undefined && value !== null && String(value) !== ''
+        ? String(value)
+        : (options[0]?.label ?? '');
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+    }
+  }, [disabled, open]);
 
   const updatePosition = useCallback(() => {
     const btn = triggerRef.current;
@@ -174,7 +185,7 @@ export function CustomSelect<T extends string | number = string>({
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
           {icon && <span className="shrink-0 text-[var(--md-text-muted)] flex items-center">{icon}</span>}
-          <span className="truncate">{selectedOption?.label ?? ''}</span>
+          <span className="truncate">{selectedLabel}</span>
         </span>
         <ChevronDown
           className={`w-3.5 h-3.5 shrink-0 text-[var(--md-text-muted)] transition-transform duration-150 ${
@@ -195,6 +206,7 @@ export function CustomSelect<T extends string | number = string>({
               top: `${pos.top}px`,
               left: `${pos.left}px`,
               minWidth: `${pos.width}px`,
+              maxWidth: 'calc(100vw - 16px)',
               maxHeight: '260px',
             }}
             className="z-[90] overflow-y-auto rounded-2xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)] shadow-2xl p-1.5 space-y-0.5 backdrop-blur-md"
