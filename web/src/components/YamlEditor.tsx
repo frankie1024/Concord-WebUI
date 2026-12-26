@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Maximize2, Minimize2, WrapText } from 'lucide-react';
 import { copyToClipboard } from '../utils/browser';
 import { formatBytes } from '../utils/format';
+import { useEscapeKey } from '../utils/hooks';
 
 interface YamlEditorProps {
   value: string;
@@ -181,16 +182,7 @@ export const YamlEditor: React.FC<YamlEditorProps> = ({
     return arr.join('\n');
   }, [lineCount]);
 
-  useEffect(() => {
-    if (!fullscreen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setFullscreen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [fullscreen]);
+  useEscapeKey(fullscreen, () => setFullscreen(false));
 
   const syncScroll = useCallback(() => {
     const ta = textareaRef.current;

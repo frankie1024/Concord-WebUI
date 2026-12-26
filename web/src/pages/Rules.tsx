@@ -1,17 +1,19 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Clock, Layers, RefreshCw, Search, WifiOff, X } from 'lucide-react';
+import { CustomSelect } from '../components/CustomSelect';
+import { ToggleSwitch } from '../components/ToggleSwitch';
 import { VirtualList } from '../components/VirtualList';
 import { useApp } from '../store/appStore';
 import { telemetryStore, usePageCache } from '../store/telemetryStore';
 import { formatRelativeTime } from '../utils/format';
 
 const RULE_PROVIDER_INTERVAL_OPTIONS = [
-  { hours: 1, label: '每 1 小时' },
-  { hours: 6, label: '每 6 小时' },
-  { hours: 12, label: '每 12 小时' },
-  { hours: 24, label: '每 24 小时' },
-  { hours: 72, label: '每 3 天' },
-  { hours: 168, label: '每 7 天' },
+  { value: 1, hours: 1, label: '每 1 小时' },
+  { value: 6, hours: 6, label: '每 6 小时' },
+  { value: 12, hours: 12, label: '每 12 小时' },
+  { value: 24, hours: 24, label: '每 24 小时' },
+  { value: 72, hours: 72, label: '每 3 天' },
+  { value: 168, hours: 168, label: '每 7 天' },
 ];
 
 export const RulesPage: React.FC = () => {
@@ -264,40 +266,25 @@ export const RulesPage: React.FC = () => {
               >
                 <Clock className="w-3.5 h-3.5 text-[var(--md-primary)] shrink-0" />
                 <span className="font-medium text-[var(--md-text)]">自动更新</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoUpdateEnabled && isManaged}
+                <ToggleSwitch
+                  checked={autoUpdateEnabled && isManaged}
                   disabled={!isManaged || savingAutoUpdate}
-                  onClick={() => void handleToggleAutoUpdate(!autoUpdateEnabled)}
-                  className={`w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    autoUpdateEnabled && isManaged
-                      ? 'justify-end bg-[var(--md-primary)]'
-                      : 'justify-start bg-[var(--md-outline)]'
-                  }`}
-                >
-                  <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
-                </button>
+                  onChange={(next) => void handleToggleAutoUpdate(next)}
+                  ariaLabel="规则集自动更新"
+                />
 
                 {autoUpdateEnabled && isManaged && (
                   <>
                     <span className="w-px h-3.5 bg-[var(--md-outline-variant)]" />
-                    <select
+                    <CustomSelect
                       value={autoUpdateIntervalHours}
+                      options={RULE_PROVIDER_INTERVAL_OPTIONS}
                       disabled={savingAutoUpdate}
-                      onChange={(e) => void handleIntervalChange(Number(e.target.value))}
-                      className="bg-transparent text-xs font-medium text-[var(--md-text)] outline-none cursor-pointer disabled:opacity-50"
-                    >
-                      {RULE_PROVIDER_INTERVAL_OPTIONS.map((opt) => (
-                        <option
-                          key={opt.hours}
-                          value={opt.hours}
-                          className="bg-[var(--md-surface)] text-[var(--md-text)]"
-                        >
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(hours) => void handleIntervalChange(hours)}
+                      variant="ghost"
+                      minMenuWidth={116}
+                      ariaLabel="规则集自动更新周期"
+                    />
                   </>
                 )}
               </div>

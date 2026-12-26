@@ -8,11 +8,13 @@ import {
   Trash2,
   WifiOff,
 } from 'lucide-react';
+import { CustomSelect } from '../components/CustomSelect';
 import { useApp } from '../store/appStore';
 import type { DnsQueryResponse } from '../types';
 import { copyToClipboard } from '../utils/browser';
 
 const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'HTTPS', 'TXT', 'MX', 'NS'] as const;
+const RECORD_TYPE_OPTIONS = RECORD_TYPES.map((t) => ({ value: t, label: t }));
 
 const PRESET_DOMAINS = [
   'www.google.com',
@@ -164,17 +166,15 @@ export const DnsQueryPage: React.FC = () => {
             />
           </div>
 
-          <select
+          <CustomSelect
             value={recordType}
-            onChange={(e) => setRecordType(e.target.value)}
-            className="px-4 py-2.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-sm font-medium outline-none cursor-pointer"
-          >
-            {RECORD_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
+            options={RECORD_TYPE_OPTIONS}
+            onChange={(v) => setRecordType(v)}
+            variant="field"
+            minMenuWidth={110}
+            className="sm:min-w-[106px]"
+            ariaLabel="DNS 记录类型"
+          />
 
           <button
             type="submit"

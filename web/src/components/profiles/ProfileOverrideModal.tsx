@@ -12,6 +12,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { CustomCheckbox } from '../CustomCheckbox';
+import { CustomSelect } from '../CustomSelect';
+import { ToggleSwitch } from '../ToggleSwitch';
 import { YamlEditor } from '../YamlEditor';
 import type {
   ProfileMeta,
@@ -20,6 +23,7 @@ import type {
   RuleOverrideMode,
   ValidateResult,
 } from '../../types';
+import { useEscapeKey } from '../../utils/hooks';
 
 interface ProfileOverrideModalProps {
   profile: ProfileMeta;
@@ -45,6 +49,11 @@ const RULE_TYPES = [
   'MATCH',
   'RAW',
 ] as const;
+
+const RULE_TYPE_OPTIONS = RULE_TYPES.map((t) => ({
+  value: t,
+  label: t === 'RAW' ? '自定义整行规则' : t,
+}));
 
 const IP_RULE_TYPES = new Set(['IP-CIDR', 'IP-CIDR6', 'GEOIP', 'SRC-IP-CIDR']);
 
@@ -116,6 +125,8 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
   const [validating, setValidating] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [validation, setValidation] = useState<ValidateResult | null>(null);
+
+  useEscapeKey(true, onClose);
 
   const targetOptions = useMemo(() => {
     const set = new Set<string>(['DIRECT', 'REJECT', 'PROXY']);
@@ -236,18 +247,15 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
           </div>
 
           <div className="flex items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
+            <div className="inline-flex items-center gap-2 text-xs font-medium select-none">
               <span>启用扩展</span>
-              <span className="relative inline-flex items-center">
-                <input
-                  type="checkbox"
-                  checked={draft.enable}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, enable: e.target.checked }))}
-                  className="sr-only peer"
-                />
-                <div className="w-10 h-6 rounded-full bg-[var(--md-outline)]/50 peer-checked:bg-[var(--md-primary)] transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-5 after:h-5 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4" />
-              </span>
-            </label>
+              <ToggleSwitch
+                checked={draft.enable}
+                onChange={(next) => setDraft((prev) => ({ ...prev, enable: next }))}
+                size="md"
+                ariaLabel="启用扩展"
+              />
+            </div>
 
             <button
               type="button"
@@ -352,17 +360,15 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
               {/* Quick Rule Adder */}
               <div className="rounded-2xl bg-[var(--md-surface-low)] p-3 border border-[var(--md-outline-variant)] space-y-2">
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <select
+                  <CustomSelect
                     value={ruleType}
-                    onChange={(e) => setRuleType(e.target.value as (typeof RULE_TYPES)[number])}
-                    className="sm:col-span-3 px-3 py-2 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)] text-xs font-mono outline-none focus:border-[var(--md-primary)]"
-                  >
-                    {RULE_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t === 'RAW' ? '自定义整行规则' : t}
-                      </option>
-                    ))}
-                  </select>
+                    options={RULE_TYPE_OPTIONS}
+                    onChange={(v) => setRuleType(v)}
+                    variant="input"
+                    minMenuWidth={170}
+                    className="sm:col-span-3 font-mono"
+                    ariaLabel="规则类型"
+                  />
 
                   {ruleType !== 'MATCH' && (
                     <input
@@ -416,14 +422,15 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
                 </div>
 
                 {IP_RULE_TYPES.has(ruleType) && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--md-text-muted)] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
+                  <label className="inline-flex items-center gap-2 text-[11px] text-[var(--md-text-muted)] cursor-pointer select-none">
+                    <CustomCheckbox
                       checked={noResolve}
-                      onChange={(e) => setNoResolve(e.target.checked)}
-                      className="accent-[var(--md-primary)]"
+                      onChange={setNoResolve}
+                      ariaLabel="附加 no-resolve"
                     />
-                    附加 <code className="font-mono">no-resolve</code>（跳过域名 DNS 解析）
+                    <span>
+                      附加 <code className="font-mono">no-resolve</code>（跳过域名 DNS 解析）
+                    </span>
                   </label>
                 )}
               </div>
@@ -447,11 +454,10 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
                           : 'bg-[var(--md-surface-low)]/40 border-transparent opacity-60'
                       }`}
                     >
-                      <input
-                        type="checkbox"
+                      <CustomCheckbox
                         checked={item.enabled}
-                        onChange={(e) => handleUpdateRule(item.id, { enabled: e.target.checked })}
-                        className="accent-[var(--md-primary)] shrink-0 cursor-pointer"
+                        onChange={(next) => handleUpdateRule(item.id, { enabled: next })}
+                        ariaLabel={`启用规则 ${item.rule}`}
                       />
                       <input
                         value={item.rule}
@@ -524,15 +530,14 @@ export const ProfileOverrideModal: React.FC<ProfileOverrideModalProps> = ({
             <div className="flex-1 min-h-0 flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--md-surface-low)] px-3.5 py-2.5 border border-[var(--md-outline-variant)]">
                 <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
-                  <input
-                    type="checkbox"
+                  <CustomCheckbox
                     checked={Boolean(draft.scriptEnabled)}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, scriptEnabled: e.target.checked }))
-                    }
-                    className="accent-[var(--md-primary)]"
+                    onChange={(next) => setDraft((prev) => ({ ...prev, scriptEnabled: next }))}
+                    ariaLabel="启用 JavaScript 覆写脚本"
                   />
-                  启用 JavaScript 覆写脚本（需定义 <code className="font-mono">function main(config, profileName)</code>）
+                  <span>
+                    启用 JavaScript 覆写脚本（需定义 <code className="font-mono">function main(config, profileName)</code>）
+                  </span>
                 </label>
 
                 <button

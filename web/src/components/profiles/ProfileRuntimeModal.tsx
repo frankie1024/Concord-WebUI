@@ -4,6 +4,7 @@ import { YamlEditor } from '../YamlEditor';
 import type { ProfileRuntimeResponse, ValidateResult } from '../../types';
 import { copyToClipboard, downloadTextFile, sanitizeYamlFilename } from '../../utils/browser';
 import { formatBytes } from '../../utils/format';
+import { useEscapeKey } from '../../utils/hooks';
 
 interface ProfileRuntimeModalProps {
   runtime: ProfileRuntimeResponse;
@@ -22,6 +23,7 @@ export const ProfileRuntimeModal: React.FC<ProfileRuntimeModalProps> = ({
 }) => {
   const [validating, setValidating] = useState(false);
   const [validation, setValidation] = useState<ValidateResult | null>(runtime.validation || null);
+  useEscapeKey(true, onClose);
 
   const lineCount = runtime.content ? runtime.content.split(/\r?\n/).length : 0;
   const byteSize = new Blob([runtime.content]).size;

@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { Code2, FileUp, Link2, RefreshCw, X } from 'lucide-react';
+import { ToggleSwitch } from '../ToggleSwitch';
 import type { ProfileMeta } from '../../types';
+import { useEscapeKey } from '../../utils/hooks';
 
 interface ProfileEditModalProps {
   profile: ProfileMeta;
@@ -42,6 +44,7 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasUrl = url.trim().length > 0;
+  useEscapeKey(true, onClose);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -131,16 +134,13 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
                   </div>
                 </div>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  disabled={!hasUrl}
-                  checked={hasUrl && autoUpdate}
-                  onChange={(e) => setAutoUpdate(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-10 h-6 rounded-full bg-[var(--md-outline)]/50 peer-checked:bg-[var(--md-primary)] peer-disabled:opacity-40 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-5 after:h-5 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4" />
-              </label>
+              <ToggleSwitch
+                checked={hasUrl && autoUpdate}
+                disabled={!hasUrl}
+                onChange={setAutoUpdate}
+                size="md"
+                ariaLabel="自动更新订阅"
+              />
             </div>
 
             {hasUrl && autoUpdate && (

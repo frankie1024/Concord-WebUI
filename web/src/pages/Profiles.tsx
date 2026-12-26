@@ -15,6 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { CustomCheckbox } from '../components/CustomCheckbox';
 import { ProfileActionMenu } from '../components/profiles/ProfileActionMenu';
 import { YamlEditor } from '../components/YamlEditor';
 import { useApp } from '../store/appStore';
@@ -44,6 +45,7 @@ import type {
 } from '../types';
 import { copyToClipboard, downloadTextFile, sanitizeYamlFilename } from '../utils/browser';
 import { formatBytes, formatExpireDate, formatRelativeTime } from '../utils/format';
+import { useEscapeKey } from '../utils/hooks';
 
 function formatAutoUpdateInterval(minutes?: number): string {
   const m = minutes ?? 1440;
@@ -126,6 +128,10 @@ export const ProfilesPage: React.FC = () => {
     data: ProfileRuntimeResponse;
     isPreview: boolean;
   } | null>(null);
+
+  useEscapeKey(showUrlModal, () => setShowUrlModal(false));
+  useEscapeKey(Boolean(editorState), () => setEditorState(null));
+  useEscapeKey(Boolean(deletingProfile), () => setDeletingProfile(null));
 
   const loadProfiles = useCallback(async () => {
     if (connSettings.mode !== 'managed') return;
@@ -881,21 +887,19 @@ export const ProfilesPage: React.FC = () => {
               </div>
 
               <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
-                <input
-                  type="checkbox"
+                <CustomCheckbox
                   checked={importActivate}
-                  onChange={(e) => setImportActivate(e.target.checked)}
-                  className="accent-[var(--md-primary)]"
+                  onChange={setImportActivate}
+                  ariaLabel="导入后立即启用"
                 />
                 导入后立即启用并重启 Concord 内核
               </label>
 
               <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
-                <input
-                  type="checkbox"
+                <CustomCheckbox
                   checked={importAutoUpdate}
-                  onChange={(e) => setImportAutoUpdate(e.target.checked)}
-                  className="accent-[var(--md-primary)]"
+                  onChange={setImportAutoUpdate}
+                  ariaLabel="每 24 小时自动更新此订阅"
                 />
                 每 24 小时自动更新此订阅（可在「编辑」中调整间隔）
               </label>

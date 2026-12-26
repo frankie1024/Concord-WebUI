@@ -31,7 +31,7 @@ export const ToastContainer: React.FC = () => {
             <span className="flex-1 leading-snug">{toast.text}</span>
             <button
               onClick={() => dismissToast(toast.id)}
-              className="p-1 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)]"
+              className="p-1 rounded-full hover:bg-[var(--md-surface-high)] text-[var(--md-text-muted)] cursor-pointer"
               aria-label="关闭提示"
             >
               <X className="w-3.5 h-3.5" />

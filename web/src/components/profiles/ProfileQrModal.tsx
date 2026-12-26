@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { Copy, Download, QrCode, X } from 'lucide-react';
 import type { ProfileMeta } from '../../types';
 import { copyToClipboard, sanitizeYamlFilename } from '../../utils/browser';
+import { useEscapeKey } from '../../utils/hooks';
 
 interface ProfileQrModalProps {
   profile: ProfileMeta;
@@ -13,6 +14,7 @@ interface ProfileQrModalProps {
 export const ProfileQrModal: React.FC<ProfileQrModalProps> = ({ profile, onClose, onToast }) => {
   const [dataUrl, setDataUrl] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  useEscapeKey(true, onClose);
 
   const url = profile.url || '';
 

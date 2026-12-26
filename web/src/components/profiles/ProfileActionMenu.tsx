@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { ProfileMeta } from '../../types';
+import { useEscapeKey } from '../../utils/hooks';
 
 interface ProfileActionMenuProps {
   profile: ProfileMeta;
@@ -70,20 +71,17 @@ export const ProfileActionMenu: React.FC<ProfileActionMenuProps> = ({
     });
   }, [anchor.x, anchor.y, mode, moreExpanded]);
 
+  useEscapeKey(true, onClose);
+
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
     window.addEventListener('mousedown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('mousedown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [onClose]);
 

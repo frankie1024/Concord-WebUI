@@ -301,7 +301,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
             <button
               onClick={toggleThemeQuick}
-              className="md:hidden p-2 rounded-full bg-[var(--md-surface)] border border-[var(--md-outline-variant)] text-[var(--md-text-muted)]"
+              className="md:hidden p-2 rounded-full bg-[var(--md-surface)] border border-[var(--md-outline-variant)] text-[var(--md-text-muted)] cursor-pointer"
               aria-label="切换主题"
             >
               <Sun className="w-4 h-4 hidden dark:block" />
@@ -372,7 +372,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 setPage(item.id);
                 setMobileMoreOpen(false);
               }}
-              className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] py-1"
+              className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] py-1 cursor-pointer"
             >
               <span
                 className="px-3.5 py-1 rounded-full transition-colors"
@@ -399,7 +399,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         })}
         <button
           onClick={() => setMobileMoreOpen((v) => !v)}
-          className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] py-1"
+          className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] py-1 cursor-pointer"
         >
           <span
             className="relative px-3.5 py-1 rounded-full transition-colors"

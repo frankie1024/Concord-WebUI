@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
+import { CustomCheckbox } from './CustomCheckbox';
 import { useApp } from '../store/appStore';
 
 export const LoginGate: React.FC = () => {
@@ -176,11 +177,10 @@ export const LoginGate: React.FC = () => {
             </div>
 
             <label className="flex items-center gap-2 text-xs text-[var(--md-text-muted)] cursor-pointer select-none">
-              <input
-                type="checkbox"
+              <CustomCheckbox
                 checked={remember}
-                onChange={(e) => setRemember(e.target.checked)}
-                className="accent-[var(--md-primary)]"
+                onChange={setRemember}
+                ariaLabel="保持登录 7 天"
               />
               保持登录 7 天（HttpOnly Cookie 会话）
             </label>

@@ -15,6 +15,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AccountSecurityCard } from '../components/AccountSecurityCard';
+import { CustomSelect } from '../components/CustomSelect';
+import { ToggleSwitch } from '../components/ToggleSwitch';
 import { UpdateCenterCard } from '../components/UpdateCenterCard';
 import { DEFAULT_FEATURES, useApp } from '../store/appStore';
 import type { ConnectionMode, FeatureFlags, SeedColor, ThemeMode } from '../types';
@@ -74,6 +76,14 @@ const LATENCY_PRESETS = [
   { label: 'Google 204', url: 'https://www.gstatic.com/generate_204' },
   { label: 'Cloudflare', url: 'https://cp.cloudflare.com/generate_204' },
   { label: 'GitHub', url: 'https://github.com/favicon.ico' },
+];
+
+const LOG_LEVEL_OPTIONS = [
+  { value: 'debug', label: 'debug' },
+  { value: 'info', label: 'info（默认）' },
+  { value: 'warning', label: 'warning' },
+  { value: 'error', label: 'error' },
+  { value: 'silent', label: 'silent' },
 ];
 
 interface DockerYamlTip {
@@ -294,9 +304,8 @@ NO_PROXY=localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`,
               <span>{item.label}</span>
               {item.badge && (
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    active ? 'bg-white' : 'bg-emerald-500'
-                  }`}
+                  className={`w-1.5 h-1.5 rounded-full ${active ? '' : 'bg-emerald-500'}`}
+                  style={active ? { backgroundColor: 'var(--md-on-primary)' } : undefined}
                 />
               )}
             </button>
@@ -471,20 +480,12 @@ NO_PROXY=localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`,
                         {item.desc}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={enabled}
+                    <ToggleSwitch
+                      checked={enabled}
                       disabled={disabledByMode}
-                      onClick={() => handleToggleFeature(item.key, !enabled)}
-                      className={`w-10 h-5 rounded-full p-0.5 transition-colors shrink-0 flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        enabled
-                          ? 'justify-end bg-[var(--md-primary)]'
-                          : 'justify-start bg-[var(--md-outline)]'
-                      }`}
-                    >
-                      <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
-                    </button>
+                      onChange={(next) => handleToggleFeature(item.key, next)}
+                      ariaLabel={item.title}
+                    />
                   </div>
                 );
               })}
@@ -647,18 +648,15 @@ NO_PROXY=localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`,
                 <span>实时日志级别（仅本次运行生效）</span>
               </div>
               <div className="flex items-center gap-2">
-                <select
+                <CustomSelect
                   value={logLevel}
-                  onChange={(e) => setLogLevel(e.target.value)}
+                  options={LOG_LEVEL_OPTIONS}
+                  onChange={(v) => setLogLevel(v)}
                   disabled={!concordConnected}
-                  className="px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-xs outline-none disabled:opacity-50"
-                >
-                  <option value="debug">debug</option>
-                  <option value="info">info（默认）</option>
-                  <option value="warning">warning</option>
-                  <option value="error">error</option>
-                  <option value="silent">silent</option>
-                </select>
+                  variant="pill"
+                  minMenuWidth={128}
+                  ariaLabel="实时日志级别"
+                />
                 <button
                   type="submit"
                   disabled={!concordConnected}

@@ -14,6 +14,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { CustomSelect } from '../components/CustomSelect';
 import { useApp } from '../store/appStore';
 import { telemetryStore, usePageCache } from '../store/telemetryStore';
 import type { ProxyItem } from '../types';
@@ -40,6 +41,12 @@ function useIsDesktop(): boolean {
 }
 
 type SortMode = 'default' | 'latency' | 'name';
+
+const PROXY_SORT_OPTIONS = [
+  { value: 'default' as const, label: '默认排序' },
+  { value: 'latency' as const, label: '延迟优先' },
+  { value: 'name' as const, label: '名称排序' },
+];
 
 function formatProxyTypeLabel(rawType?: string): string {
   if (!rawType) return 'Node';
@@ -654,18 +661,14 @@ export const ProxiesPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-surface)] shadow-2xs text-xs">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
-            <select
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as SortMode)}
-              className="bg-transparent outline-none cursor-pointer"
-            >
-              <option value="default">默认排序</option>
-              <option value="latency">延迟优先</option>
-              <option value="name">名称排序</option>
-            </select>
-          </div>
+          <CustomSelect
+            value={sortMode}
+            options={PROXY_SORT_OPTIONS}
+            onChange={(v) => setSortMode(v)}
+            icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
+            variant="surface"
+            ariaLabel="代理节点排序"
+          />
 
           <button
             onClick={() => setHideUnavailable((v) => !v)}

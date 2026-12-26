@@ -29,6 +29,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { MiniWaveChart } from '../components/MiniWaveChart';
+import { ToggleSwitch } from '../components/ToggleSwitch';
 import { TrafficStatsCard } from '../components/TrafficStatsCard';
 import { useApp } from '../store/appStore';
 import {
@@ -42,6 +43,7 @@ import {
 } from '../store/telemetryStore';
 import type { NavPage } from '../types';
 import { copyToClipboard } from '../utils/browser';
+import { useEscapeKey } from '../utils/hooks';
 import {
   extractGroupGlyph,
   formatBytes,
@@ -261,14 +263,7 @@ function formatClockUptime(seconds: number): string {
 }
 
 const PillSwitch: React.FC<{ checked: boolean; disabled?: boolean }> = ({ checked, disabled }) => (
-  <div
-    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-      disabled ? 'opacity-50' : ''
-    } ${checked ? 'justify-end' : 'justify-start bg-[var(--md-outline)]'}`}
-    style={checked ? { backgroundColor: 'var(--md-primary)' } : undefined}
-  >
-    <span className="w-6 h-6 rounded-full bg-white shadow-xs transition-transform" />
-  </div>
+  <ToggleSwitch checked={checked} disabled={disabled} size="md" decorative />
 );
 
 const UploadSpeedWidget: React.FC = React.memo(() => {
@@ -497,6 +492,7 @@ export const DashboardPage: React.FC = () => {
   const [cards, setCards] = useState<DashboardWidgetId[]>(loadSavedLayout);
   const [editMode, setEditMode] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  useEscapeKey(showPicker, () => setShowPicker(false));
   const [draggedId, setDraggedId] = useState<DashboardWidgetId | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -1650,7 +1646,7 @@ export const DashboardPage: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-semibold truncate">{item.title}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/5 dark:bg-white/10 shrink-0">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--md-surface)] border border-[var(--md-outline-variant)] text-[var(--md-text-muted)] shrink-0">
                             {item.sizeLabel}
                           </span>
                           {disabledReason && (

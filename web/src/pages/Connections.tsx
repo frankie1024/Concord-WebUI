@@ -12,6 +12,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { CustomSelect } from '../components/CustomSelect';
 import { VirtualList } from '../components/VirtualList';
 import { useApp } from '../store/appStore';
 import {
@@ -23,10 +24,24 @@ import {
 import type { IndexedClosedConnection, IndexedConnection } from '../types';
 import { copyToClipboard } from '../utils/browser';
 import { formatBytes } from '../utils/format';
+import { useEscapeKey } from '../utils/hooks';
 
 type ConnTab = 'active' | 'closed';
 type GroupMode = 'list' | 'host' | 'proxy';
 type ConnSort = 'time' | 'download' | 'upload' | 'total';
+
+const GROUP_MODE_OPTIONS = [
+  { value: 'list' as const, label: '明细列表' },
+  { value: 'host' as const, label: '按域名聚合' },
+  { value: 'proxy' as const, label: '按节点聚合' },
+];
+
+const CONN_SORT_OPTIONS = [
+  { value: 'time' as const, label: '最新连接' },
+  { value: 'total' as const, label: '总流量' },
+  { value: 'download' as const, label: '下载流量' },
+  { value: 'upload' as const, label: '上传流量' },
+];
 
 interface GroupedRow {
   key: string;
@@ -55,6 +70,8 @@ export const ConnectionsPage: React.FC = () => {
   const [selectedConn, setSelectedConn] = useState<
     IndexedConnection | IndexedClosedConnection | null
   >(null);
+
+  useEscapeKey(Boolean(selectedConn), () => setSelectedConn(null));
 
   useEffect(() => {
     if (!confirmCloseAll) return;
@@ -198,42 +215,25 @@ export const ConnectionsPage: React.FC = () => {
           )}
 
           {features.connectionGrouping && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-xs">
-              <Layers className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
-              <select
-                value={effectiveGroupMode}
-                onChange={(e) => setGroupMode(e.target.value as GroupMode)}
-                className="bg-transparent outline-none cursor-pointer"
-              >
-                <option value="list">明细列表</option>
-                <option value="host">按域名聚合</option>
-                <option value="proxy">按节点聚合</option>
-              </select>
-            </div>
+            <CustomSelect
+              value={effectiveGroupMode}
+              options={GROUP_MODE_OPTIONS}
+              onChange={(v) => setGroupMode(v)}
+              icon={<Layers className="w-3.5 h-3.5" />}
+              variant="pill"
+              ariaLabel="连接聚合方式"
+            />
           )}
 
           {effectiveGroupMode === 'list' && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-xs">
-              <ArrowDownUp className="w-3.5 h-3.5 text-[var(--md-text-muted)]" />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as ConnSort)}
-                className="bg-transparent outline-none cursor-pointer"
-              >
-                <option value="time" className="bg-[var(--md-surface)] text-[var(--md-text)]">
-                  最新连接
-                </option>
-                <option value="total" className="bg-[var(--md-surface)] text-[var(--md-text)]">
-                  总流量
-                </option>
-                <option value="download" className="bg-[var(--md-surface)] text-[var(--md-text)]">
-                  下载流量
-                </option>
-                <option value="upload" className="bg-[var(--md-surface)] text-[var(--md-text)]">
-                  上传流量
-                </option>
-              </select>
-            </div>
+            <CustomSelect
+              value={sortBy}
+              options={CONN_SORT_OPTIONS}
+              onChange={(v) => setSortBy(v)}
+              icon={<ArrowDownUp className="w-3.5 h-3.5" />}
+              variant="pill"
+              ariaLabel="连接排序方式"
+            />
           )}
 
           <div className="flex min-w-[190px] items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)]">

@@ -15,6 +15,9 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
+import { CustomCheckbox } from './CustomCheckbox';
+import { CustomSelect } from './CustomSelect';
+import { ToggleSwitch } from './ToggleSwitch';
 import { useApp } from '../store/appStore';
 import { useAppUpdatePush, useCoreUpdatePush } from '../store/telemetryStore';
 import type { AppUpdateState, CoreUpdatePhase, CoreUpdateState } from '../types';
@@ -32,19 +35,19 @@ const ACTIVE_PHASES = new Set<CoreUpdatePhase>([
 ]);
 
 const CORE_INTERVAL_OPTIONS = [
-  { hours: 2, label: '2h' },
-  { hours: 6, label: '6h' },
-  { hours: 12, label: '12h' },
-  { hours: 24, label: '24h' },
-  { hours: 72, label: '3d' },
+  { value: 2, label: '每 2 小时' },
+  { value: 6, label: '每 6 小时' },
+  { value: 12, label: '每 12 小时' },
+  { value: 24, label: '每 24 小时' },
+  { value: 72, label: '每 3 天' },
 ];
 
 const APP_INTERVAL_OPTIONS = [
-  { hours: 6, label: '6h' },
-  { hours: 12, label: '12h' },
-  { hours: 24, label: '24h' },
-  { hours: 72, label: '3d' },
-  { hours: 168, label: '7d' },
+  { value: 6, label: '每 6 小时' },
+  { value: 12, label: '每 12 小时' },
+  { value: 24, label: '每 24 小时' },
+  { value: 72, label: '每 3 天' },
+  { value: 168, label: '每 7 天' },
 ];
 
 const PHASE_LABELS: Record<CoreUpdatePhase, string> = {
@@ -796,97 +799,69 @@ export const UpdateCenterCard: React.FC = () => {
             <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)]">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-medium truncate">自动更新 WebUI</span>
-                <select
+                <CustomSelect
                   value={serverSettings?.autoUpdateAppIntervalHours ?? 24}
-                  onChange={(e) => {
-                    const hours = Number(e.target.value);
+                  options={APP_INTERVAL_OPTIONS}
+                  onChange={(hours) =>
                     void patchSettings(
                       { autoUpdateAppIntervalHours: hours },
                       `WebUI 检测周期已设为每 ${hours} 小时`
-                    );
-                  }}
-                  className="px-2 py-0.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-[11px] outline-none cursor-pointer"
-                >
-                  {APP_INTERVAL_OPTIONS.map((o) => (
-                    <option key={o.hours} value={o.hours}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
+                    )
+                  }
+                  variant="compact"
+                  minMenuWidth={108}
+                  ariaLabel="WebUI 自动更新周期"
+                />
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={Boolean(serverSettings?.autoUpdateApp)}
+              <ToggleSwitch
+                checked={Boolean(serverSettings?.autoUpdateApp)}
                 disabled={Boolean(appState?.disabled || !appState?.supported)}
-                onClick={() => {
-                  const next = !serverSettings?.autoUpdateApp;
-                  void patchSettings({ autoUpdateApp: next }, `WebUI 自动更新已${next ? '开启' : '关闭'}`);
-                }}
-                className={`w-10 h-5 rounded-full p-0.5 transition-colors shrink-0 flex items-center cursor-pointer disabled:opacity-40 ${
-                  serverSettings?.autoUpdateApp
-                    ? 'justify-end bg-[var(--md-primary)]'
-                    : 'justify-start bg-[var(--md-outline)]'
-                }`}
-              >
-                <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
-              </button>
+                onChange={(next) =>
+                  void patchSettings({ autoUpdateApp: next }, `WebUI 自动更新已${next ? '开启' : '关闭'}`)
+                }
+                ariaLabel="自动更新 WebUI"
+              />
             </div>
 
             {/* Auto-update Core */}
             <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline-variant)]">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-medium truncate">自动更新内核</span>
-                <select
+                <CustomSelect
                   value={serverSettings?.autoUpdateCoreIntervalHours ?? 12}
-                  onChange={(e) => {
-                    const hours = Number(e.target.value);
+                  options={CORE_INTERVAL_OPTIONS}
+                  onChange={(hours) =>
                     void patchSettings(
                       { autoUpdateCoreIntervalHours: hours },
                       `内核检测周期已设为每 ${hours} 小时`
-                    );
-                  }}
-                  className="px-2 py-0.5 rounded-full bg-[var(--md-surface-low)] border border-[var(--md-outline-variant)] text-[11px] outline-none cursor-pointer"
-                >
-                  {CORE_INTERVAL_OPTIONS.map((o) => (
-                    <option key={o.hours} value={o.hours}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
+                    )
+                  }
+                  variant="compact"
+                  minMenuWidth={108}
+                  ariaLabel="内核自动更新周期"
+                />
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={Boolean(serverSettings?.autoUpdateCore)}
-                onClick={() => {
-                  const next = !serverSettings?.autoUpdateCore;
-                  void patchSettings({ autoUpdateCore: next }, `内核自动更新已${next ? '开启' : '关闭'}`);
-                }}
-                className={`w-10 h-5 rounded-full p-0.5 transition-colors shrink-0 flex items-center cursor-pointer ${
-                  serverSettings?.autoUpdateCore
-                    ? 'justify-end bg-[var(--md-primary)]'
-                    : 'justify-start bg-[var(--md-outline)]'
-                }`}
-              >
-                <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
-              </button>
+              <ToggleSwitch
+                checked={Boolean(serverSettings?.autoUpdateCore)}
+                onChange={(next) =>
+                  void patchSettings({ autoUpdateCore: next }, `内核自动更新已${next ? '开启' : '关闭'}`)
+                }
+                ariaLabel="自动更新内核"
+              />
             </div>
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0 text-[11px]">
-              <input
-                type="checkbox"
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none shrink-0 text-[11px]">
+              <CustomCheckbox
                 checked={serverSettings?.coreUpdateUseProxy ?? true}
-                onChange={(e) => {
-                  const next = e.target.checked;
+                onChange={(next) =>
                   void patchSettings(
                     { coreUpdateUseProxy: next },
                     `已${next ? '启用' : '关闭'}优先经 Concord 代理访问 GitHub`
-                  );
-                }}
-                className="accent-[var(--md-primary)] cursor-pointer"
+                  )
+                }
+                ariaLabel="优先经 Concord 代理访问 GitHub"
               />
               <span>优先经 Concord 代理访问 GitHub</span>
             </label>
