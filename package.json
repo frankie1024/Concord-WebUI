@@ -1,6 +1,6 @@
 {
   "name": "concord-webui",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "Ultra-lightweight (~28MB compressed) Alpine Docker & Material You WebUI for Concord (FlClash Rust proxy core), with ~10MB Go control plane and ~160KB static external-ui",
   "homepage": "https://github.com/frankie1024/Concord-WebUI#readme",

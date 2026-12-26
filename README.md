@@ -110,7 +110,7 @@ flowchart LR
 
 Multi-arch images (`linux/amd64`, `linux/arm64`) are published simultaneously to **Docker Hub** and **GitHub Container Registry (GHCR)**:
 
-- **Docker Hub**: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.6` and `:concord-vX.Y.Z` are also available)
+- **Docker Hub**: `frankie1024/concord-webui:latest` (versioned tags such as `:0.1.7` and `:concord-vX.Y.Z` are also available)
 - **GHCR**: `ghcr.io/frankie1024/concord-webui:latest`
 
 ### Option 1: Docker Compose (Recommended)
