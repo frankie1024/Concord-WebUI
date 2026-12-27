@@ -110,7 +110,7 @@ flowchart LR
 
 镜像同步发布至 **Docker Hub** 与 **GitHub Container Registry (GHCR)**，支持 `linux/amd64` 与 `linux/arm64` 双架构：
 
-- **Docker Hub**：`frankie1024/concord-webui:latest`（也提供如 `:0.1.7`、`:concord-vX.Y.Z` 等版本标签）
+- **Docker Hub**：`frankie1024/concord-webui:latest`（也提供如 `:0.1.8`、`:concord-vX.Y.Z` 等版本标签）
 - **GHCR**：`ghcr.io/frankie1024/concord-webui:latest`
 
 ### 方式一：Docker Compose（推荐）
