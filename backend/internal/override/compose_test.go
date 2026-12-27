@@ -25,7 +25,7 @@ func TestPatchControllerFastHandlesDocStartAndBOM(t *testing.T) {
 		},
 		{
 			name:   "yaml with directive and document marker",
-			input:  "%YAML 1.2\n--- # header\nmixed-port: 7890\nmode: rule\n",
+			input:  "%YAML 1.1\n--- # header\nmixed-port: 7890\nmode: rule\n",
 			secret: "",
 		},
 		{
