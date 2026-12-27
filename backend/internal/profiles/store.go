@@ -285,39 +285,52 @@ func (s *Store) ValidateOverrideDraft(id string, draftOverride *override.Profile
 		return concord.ValidateResult{}, errors.New("Profile not found")
 	}
 	srcPath := s.profileFilePath(id)
-	if _, err := os.Stat(srcPath); err != nil {
+	rawBytes, err := os.ReadFile(srcPath)
+	if err != nil {
 		return concord.ValidateResult{}, errors.New("Profile file missing on disk")
 	}
-	tmpRecipe := filepath.Join(os.TempDir(), fmt.Sprintf("concord-preview-%d.yaml", time.Now().UnixNano()))
-	tmpScript := filepath.Join(os.TempDir(), fmt.Sprintf("concord-preview-%d.js", time.Now().UnixNano()))
-	defer os.Remove(tmpRecipe)
-	defer os.Remove(tmpScript)
+	if override.HasActiveScript(draftOverride) {
+		tmpRecipe := filepath.Join(os.TempDir(), fmt.Sprintf("concord-preview-%d.yaml", time.Now().UnixNano()))
+		tmpScript := filepath.Join(os.TempDir(), fmt.Sprintf("concord-preview-%d.js", time.Now().UnixNano()))
+		defer os.Remove(tmpRecipe)
+		defer os.Remove(tmpScript)
 
-	recipeBytes, err := override.BuildComposeRecipe(
-		srcPath,
-		draftOverride,
-		meta.Name,
-		tmpScript,
-		s.cfg.ConcordController,
-		s.cfg.ConcordSecret,
-	)
-	if err != nil {
-		return concord.ValidateResult{Valid: false, Engine: "yaml-only", Output: err.Error(), Warnings: []string{}}, nil
+		recipeBytes, err := override.BuildComposeRecipe(
+			srcPath,
+			draftOverride,
+			meta.Name,
+			tmpScript,
+			s.cfg.ConcordController,
+			s.cfg.ConcordSecret,
+		)
+		if err != nil {
+			return concord.ValidateResult{Valid: false, Engine: "yaml-only", Output: err.Error(), Warnings: []string{}}, nil
+		}
+		if err := os.WriteFile(tmpRecipe, recipeBytes, 0o600); err != nil {
+			return concord.ValidateResult{}, err
+		}
+		return s.concord.ValidateComposeFile(tmpRecipe), nil
 	}
-	if err := os.WriteFile(tmpRecipe, recipeBytes, 0o600); err != nil {
-		return concord.ValidateResult{}, err
+
+	effective := string(rawBytes)
+	if override.HasActive(draftOverride) {
+		rendered, err := override.RenderEffectivePreview(effective, draftOverride, s.cfg.ConcordController, s.cfg.ConcordSecret)
+		if err != nil {
+			return concord.ValidateResult{Valid: false, Engine: "yaml-only", Output: err.Error(), Warnings: []string{}}, nil
+		}
+		effective = rendered
 	}
-	return s.concord.ValidateComposeFile(tmpRecipe), nil
+	return s.concord.ValidateConfig(effective), nil
 }
 
 // validateCandidate runs full Concord core validation (`concord -t`) against a candidate
-// profile YAML (and optional compose override) BEFORE touching live profile or runtime files.
+// profile YAML (and optional override) BEFORE touching live profile or runtime files.
 func (s *Store) validateCandidate(rawYaml string, ov *override.ProfileOverride, profileName string) error {
 	if err := assertValidYamlTopLevel(rawYaml); err != nil {
 		return err
 	}
 
-	if override.HasActive(ov) {
+	if override.HasActiveScript(ov) {
 		tmpSrc, err := os.CreateTemp("", "concord-cand-src-*.yaml")
 		if err != nil {
 			return err
@@ -360,7 +373,16 @@ func (s *Store) validateCandidate(rawYaml string, ov *override.ProfileOverride, 
 		return nil
 	}
 
-	res := s.concord.ValidateConfig(rawYaml)
+	effective := rawYaml
+	if override.HasActive(ov) {
+		rendered, err := override.RenderEffectivePreview(rawYaml, ov, s.cfg.ConcordController, s.cfg.ConcordSecret)
+		if err != nil {
+			return err
+		}
+		effective = rendered
+	}
+
+	res := s.concord.ValidateConfig(effective)
 	if !res.Valid {
 		return fmt.Errorf("内核配置校验失败: %s", strings.TrimSpace(res.Output))
 	}
@@ -773,9 +795,10 @@ func (s *Store) Activate(id string) (ProfileMeta, error) {
 	return active, nil
 }
 
-// applyActiveToConcord writes either the fast-patched config.yaml (no override) or
-// native Concord compose recipe (with override/JS), triggers zero-downtime SIGHUP hot-reload,
-// and rolls back to the previous runtime snapshot if Concord fails to apply/start.
+// applyActiveToConcord writes either a standalone config.yaml (direct or host-rendered
+// rule/YAML overrides, compatible with all Concord core versions) or a compose recipe
+// (for JS script overrides), triggers zero-downtime SIGHUP hot-reload, and rolls back
+// to the previous runtime snapshot if Concord fails to apply/start.
 func (s *Store) applyActiveToConcord(meta ProfileMeta) error {
 	srcPath := s.profileFilePath(meta.ID)
 	rawBytes, err := os.ReadFile(srcPath)
@@ -786,8 +809,14 @@ func (s *Store) applyActiveToConcord(meta ProfileMeta) error {
 
 	snap := s.concord.SnapshotActiveRuntime()
 	var entryChanged bool
-	if override.HasActive(meta.Override) {
+	if override.HasActiveScript(meta.Override) {
 		entryChanged, err = s.concord.WriteActiveCompose(srcPath, meta.Override, meta.Name, rawStr)
+	} else if override.HasActive(meta.Override) {
+		var rendered string
+		rendered, err = override.RenderEffectivePreview(rawStr, meta.Override, s.cfg.ConcordController, s.cfg.ConcordSecret)
+		if err == nil {
+			entryChanged, err = s.concord.WriteActiveDirect(rendered)
+		}
 	} else {
 		entryChanged, err = s.concord.WriteActiveDirect(rawStr)
 	}
@@ -963,6 +992,7 @@ func assertValidYamlTopLevel(content string) error {
 // InspectYamlStatsFast computes proxyCount, ruleCount, and proxyGroups in a single
 // O(N) streaming line pass (<0.5ms on 1.7MB YAML, zero AST allocation!).
 func InspectYamlStatsFast(content string) YamlStats {
+	content = strings.TrimPrefix(content, "\uFEFF")
 	stats := YamlStats{ProxyGroups: []string{}}
 	section := ""
 	proxyItemIndent := -1
@@ -1065,18 +1095,17 @@ func (s *Store) bootstrapInitialProfile() {
 		active := s.GetActive()
 		if active != nil {
 			srcPath := s.profileFilePath(active.ID)
-			if _, err := os.Stat(srcPath); err == nil {
-				if override.HasActive(active.Override) {
-					if _, err := os.Stat(s.concord.ComposeFilePath()); err != nil {
-						raw, _ := os.ReadFile(srcPath)
-						_, _ = s.concord.WriteActiveCompose(srcPath, active.Override, active.Name, string(raw))
+			if raw, err := os.ReadFile(srcPath); err == nil {
+				if override.HasActiveScript(active.Override) {
+					_, _ = s.concord.WriteActiveCompose(srcPath, active.Override, active.Name, string(raw))
+				} else if override.HasActive(active.Override) {
+					if rendered, err := override.RenderEffectivePreview(string(raw), active.Override, s.cfg.ConcordController, s.cfg.ConcordSecret); err == nil {
+						_, _ = s.concord.WriteActiveDirect(rendered)
 					} else {
-						// Point manager to existing compose file
-						raw, _ := os.ReadFile(srcPath)
-						_, _ = s.concord.WriteActiveCompose(srcPath, active.Override, active.Name, string(raw))
+						_, _ = s.concord.WriteActiveDirect(string(raw))
 					}
-				} else if _, err := os.Stat(s.concord.ConfigFilePath()); err != nil {
-					raw, _ := os.ReadFile(srcPath)
+				} else {
+					// Always re-sync config.yaml with active profile and current CONCORD_CONTROLLER/CONCORD_SECRET.
 					_, _ = s.concord.WriteActiveDirect(string(raw))
 				}
 			}

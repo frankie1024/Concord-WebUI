@@ -208,3 +208,44 @@ func TestSnapshotAndRestoreActiveRuntime(t *testing.T) {
 		t.Fatalf("expected compose file removed on restore, err=%v", err)
 	}
 }
+
+func TestRuleAndYamlOverrideAppliesDirectConfigWithoutCompose(t *testing.T) {
+	ps, cm := newTestStore(t)
+
+	created, err := ps.CreateFromContent("DirectOverride", validSubV1)
+	if err != nil {
+		t.Fatalf("CreateFromContent failed: %v", err)
+	}
+	if _, err := ps.Activate(created.ID); err != nil {
+		t.Fatalf("Activate failed: %v", err)
+	}
+
+	_, err = ps.Update(created.ID, profiles.UpdatePatch{
+		HasOverrideField: true,
+		Override: &override.ProfileOverride{
+			Enable:   true,
+			RuleMode: override.RuleModePrepend,
+			Rules: []override.RuleOverrideItem{
+				{ID: "r1", Rule: "DOMAIN,override.test,DIRECT", Enabled: true},
+			},
+			YamlOverride: "mixed-port: 7898\n",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update with rule/YAML override failed: %v", err)
+	}
+
+	if cm.GetActiveEntryFile() != cm.ConfigFilePath() {
+		t.Fatalf("expected direct config.yaml entry without JS script, got %s", cm.GetActiveEntryFile())
+	}
+	if cm.GetMixedPort() != 7898 {
+		t.Fatalf("expected updated mixed-port 7898, got %d", cm.GetMixedPort())
+	}
+	cfgBytes, err := os.ReadFile(cm.ConfigFilePath())
+	if err != nil {
+		t.Fatalf("read active config.yaml: %v", err)
+	}
+	if !strings.Contains(string(cfgBytes), "DOMAIN,override.test,DIRECT") {
+		t.Fatalf("expected rendered rule override inside active config.yaml, got:\n%s", string(cfgBytes))
+	}
+}

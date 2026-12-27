@@ -516,10 +516,18 @@ func (m *Manager) GetStatus(includeOutput bool) CoreStatus {
 
 // ExtractMixedPortFast scans top-level mixed-port / port lines without parsing the full YAML AST.
 func ExtractMixedPortFast(rawYaml string) int {
+	if p, ok := extractMixedPortOptional(rawYaml); ok {
+		return p
+	}
+	return 7890
+}
+
+func extractMixedPortOptional(rawYaml string) (int, bool) {
+	rawYaml = strings.TrimPrefix(rawYaml, "\uFEFF")
 	fallbackPort := 0
 	sc := bufio.NewScanner(strings.NewReader(rawYaml))
 	for sc.Scan() {
-		line := sc.Text()
+		line := strings.TrimRight(sc.Text(), "\r")
 		if len(line) == 0 || line[0] == ' ' || line[0] == '\t' || line[0] == '#' {
 			continue
 		}
@@ -529,7 +537,7 @@ func ExtractMixedPortFast(rawYaml string) int {
 				val = strings.TrimSpace(val[:idx])
 			}
 			if n, err := strconv.Atoi(val); err == nil && n > 0 && n <= 65535 {
-				return n
+				return n, true
 			}
 		} else if fallbackPort == 0 && strings.HasPrefix(line, "port:") {
 			val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "port:")), `"'`)
@@ -542,16 +550,17 @@ func ExtractMixedPortFast(rawYaml string) int {
 		}
 	}
 	if fallbackPort > 0 {
-		return fallbackPort
+		return fallbackPort, true
 	}
-	return 7890
+	return 0, false
 }
 
 func extractTopLevelScalar(rawYaml, key string) string {
+	rawYaml = strings.TrimPrefix(rawYaml, "\uFEFF")
 	prefix := key + ":"
 	sc := bufio.NewScanner(strings.NewReader(rawYaml))
 	for sc.Scan() {
-		line := sc.Text()
+		line := strings.TrimRight(sc.Text(), "\r")
 		if len(line) == 0 || line[0] == ' ' || line[0] == '\t' || line[0] == '#' {
 			continue
 		}
@@ -716,11 +725,14 @@ func (m *Manager) WriteActiveCompose(sourcePath string, ov *override.ProfileOver
 
 	mixedPort := ExtractMixedPortFast(rawHint)
 	if ov != nil && ov.Enable && strings.TrimSpace(ov.YamlOverride) != "" {
-		if mp := ExtractMixedPortFast(ov.YamlOverride); mp != 7890 {
+		if mp, ok := extractMixedPortOptional(ov.YamlOverride); ok {
 			mixedPort = mp
 		}
 	}
 	secret := m.cfg.ConcordSecret
+	if secret == "" && ov != nil && ov.Enable && strings.TrimSpace(ov.YamlOverride) != "" {
+		secret = extractTopLevelScalar(ov.YamlOverride, "secret")
+	}
 	if secret == "" {
 		secret = extractTopLevelScalar(rawHint, "secret")
 	}
@@ -844,7 +856,7 @@ func (m *Manager) ValidateConfig(rawYaml string) ValidateResult {
 		return ValidateResult{Valid: false, Engine: "concord", Output: err.Error(), Warnings: []string{}}
 	}
 	defer os.Remove(tmpFile)
-	return m.validateFileWithBinary(binPath, tmpFile)
+	return m.validateFileWithBinary(binPath, tmpFile, false)
 }
 
 func (m *Manager) ValidateComposeFile(recipePath string) ValidateResult {
@@ -860,18 +872,35 @@ func (m *Manager) ValidateComposeFile(recipePath string) ValidateResult {
 			Warnings: []string{},
 		}
 	}
-	return m.validateFileWithBinary(binPath, recipePath)
+	return m.validateFileWithBinary(binPath, recipePath, true)
 }
 
-func (m *Manager) validateFileWithBinary(binPath, filePath string) ValidateResult {
+func (m *Manager) validateFileWithBinary(binPath, filePath string, isCompose bool) ValidateResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binPath, "-t", "-d", m.cfg.ConcordHome, "-c", filePath).CombinedOutput()
-	combined := strings.TrimSpace(string(out))
+	// Concord's `-t` mode accepts `-c <file> [--android] [--document]` and rejects `-d`.
+	cmd := exec.CommandContext(ctx, binPath, "-t", "-c", filePath)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+	err := cmd.Run()
+
+	stdoutStr := strings.TrimSpace(stdoutBuf.String())
+	stderrStr := strings.TrimSpace(stderrBuf.String())
+	combined := stdoutStr
+	if stderrStr != "" {
+		if combined != "" {
+			combined += "\n" + stderrStr
+		} else {
+			combined = stderrStr
+		}
+	}
 
 	// Concord `-t` outputs structured JSON: {"warnings": [{"level","code","path","message"}]} or {"error":"..."}
 	var parsed struct {
 		Error    string `json:"error"`
+		Reason   string `json:"reason"`
+		Path     string `json:"path"`
 		Warnings []struct {
 			Level   string `json:"level"`
 			Code    string `json:"code"`
@@ -879,8 +908,22 @@ func (m *Manager) validateFileWithBinary(binPath, filePath string) ValidateResul
 			Message string `json:"message"`
 		} `json:"warnings"`
 	}
+	parsedOK := false
+	candidates := []string{stdoutStr, stderrStr, combined}
+	if idx := strings.LastIndexByte(stdoutStr, '\n'); idx >= 0 {
+		if last := strings.TrimSpace(stdoutStr[idx+1:]); last != "" {
+			candidates = append(candidates, last)
+		}
+	}
+	for _, candidate := range candidates {
+		if strings.HasPrefix(candidate, "{") && json.Unmarshal([]byte(candidate), &parsed) == nil {
+			parsedOK = true
+			break
+		}
+	}
+
 	warnings := make([]string, 0)
-	if json.Unmarshal([]byte(combined), &parsed) == nil {
+	if parsedOK {
 		for _, w := range parsed.Warnings {
 			if strings.EqualFold(w.Level, "warning") {
 				msg := w.Message
@@ -894,9 +937,16 @@ func (m *Manager) validateFileWithBinary(binPath, filePath string) ValidateResul
 			}
 		}
 		if err != nil {
-			errMsg := parsed.Error
+			errMsg := strings.TrimSpace(parsed.Error)
 			if errMsg == "" {
 				errMsg = combined
+			} else if parsed.Path != "" && !strings.Contains(errMsg, parsed.Path) {
+				errMsg = fmt.Sprintf("[%s] %s", parsed.Path, errMsg)
+			}
+			lowerErr := strings.ToLower(errMsg)
+			if isCompose && strings.Contains(lowerErr, "compose") &&
+				(strings.Contains(lowerErr, "unknown") || strings.Contains(lowerErr, "unsupported") || strings.Contains(lowerErr, "unrecognized")) {
+				errMsg += "（提示：新版 Concord 内核已移除内置 compose 配方支持；规则覆写与 YAML 覆写不受影响，JS 脚本覆写请暂时停用或回退至兼容内核版本）"
 			}
 			return ValidateResult{Valid: false, Engine: "concord", Output: errMsg, Warnings: warnings}
 		}

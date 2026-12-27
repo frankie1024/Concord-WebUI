@@ -915,12 +915,12 @@ func (u *Updater) executeUpdate(requestedTag string) {
 	cfgPath := u.concord.GetActiveEntryFile()
 	if _, err := os.Stat(cfgPath); err == nil {
 		ctxT, cancelT := context.WithTimeout(context.Background(), 12*time.Second)
-		errNew := exec.CommandContext(ctxT, tempBin, "-t", "-d", u.cfg.ConcordHome, "-c", cfgPath).Run()
+		errNew := exec.CommandContext(ctxT, tempBin, "-t", "-c", cfgPath).Run()
 		cancelT()
 		if errNew != nil {
 			// Only block if current binary passes
 			ctxOld, cancelOld := context.WithTimeout(context.Background(), 12*time.Second)
-			errOld := exec.CommandContext(ctxOld, u.concord.GetActiveBinaryPath(), "-t", "-d", u.cfg.ConcordHome, "-c", cfgPath).Run()
+			errOld := exec.CommandContext(ctxOld, u.concord.GetActiveBinaryPath(), "-t", "-c", cfgPath).Run()
 			cancelOld()
 			if errOld == nil {
 				fail(errors.New("新版本内核未通过当前 config.yaml 校验，已中止更新"))

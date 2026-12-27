@@ -382,6 +382,11 @@ jobs:
           npm --prefix web run build
           npm --prefix web run build:static
 
+          (
+            cd backend
+            go test -v ./...
+          )
+
           mkdir -p release-assets
           tar -czf release-assets/concord-webui-static.tar.gz -C web/dist-static .
 

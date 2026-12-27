@@ -95,6 +95,10 @@ func HasActive(ov *ProfileOverride) bool {
 	return false
 }
 
+func HasActiveScript(ov *ProfileOverride) bool {
+	return ov != nil && ov.Enable && ov.ScriptEnabled && strings.TrimSpace(ov.Script) != ""
+}
+
 // ComposePatchEntry matches upstream Concord's native `compose.patch` RFC 6901/7386 format.
 type ComposePatchEntry struct {
 	Op    string `yaml:"op"`
@@ -301,6 +305,10 @@ func deepMerge(dst, src map[string]any) map[string]any {
 		if _, bad := forbiddenKeys[k]; bad {
 			continue
 		}
+		if v == nil {
+			delete(out, k)
+			continue
+		}
 		if srcMap, ok := v.(map[string]any); ok {
 			if dstMap, ok2 := out[k].(map[string]any); ok2 {
 				out[k] = deepMerge(dstMap, srcMap)
@@ -318,12 +326,29 @@ func PatchControllerFast(rawYaml, controller, secret string) string {
 	if controller == "" {
 		controller = "127.0.0.1:9090"
 	}
+	// Strip UTF-8 BOM so line-1 keys match cleanly and BOM never lands mid-file.
+	rawYaml = strings.TrimPrefix(rawYaml, "\uFEFF")
+
 	lines := strings.Split(rawYaml, "\n")
 	ctrlLine := fmt.Sprintf("external-controller: %q", controller)
 	secLine := fmt.Sprintf("secret: %q", secret)
 
 	foundCtrl := false
 	foundSec := false
+
+	// Insert after any leading YAML directives (%YAML/%TAG) and document-start marker (`---`)
+	// so prepended keys never appear before `---` (which would turn it into multi-document YAML).
+	insertIdx := 0
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "%") {
+			continue
+		}
+		if trimmed == "---" || (strings.HasPrefix(trimmed, "---") && len(trimmed) > 3 && (trimmed[3] == ' ' || trimmed[3] == '\t') && strings.HasPrefix(strings.TrimSpace(trimmed[3:]), "#")) {
+			insertIdx = i + 1
+		}
+		break
+	}
 
 	for i, line := range lines {
 		trimmed := strings.TrimRight(line, "\r")
@@ -346,7 +371,11 @@ func PatchControllerFast(rawYaml, controller, secret string) string {
 		prefix = append(prefix, secLine)
 	}
 	if len(prefix) > 0 {
-		return strings.Join(prefix, "\n") + "\n" + strings.Join(lines, "\n")
+		out := make([]string, 0, len(lines)+len(prefix))
+		out = append(out, lines[:insertIdx]...)
+		out = append(out, prefix...)
+		out = append(out, lines[insertIdx:]...)
+		return strings.Join(out, "\n")
 	}
 	return strings.Join(lines, "\n")
 }
