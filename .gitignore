@@ -1,6 +1,7 @@
 node_modules/
 web/dist/
 web/dist-static/
+web/dist-demo/
 backend/bin/
 concord-webui-static.tar.gz
 /data/

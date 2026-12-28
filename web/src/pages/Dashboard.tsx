@@ -1298,7 +1298,7 @@ export const DashboardPage: React.FC = () => {
                       onClick={() => void handleSingleSiteProbe(probe.name)}
                       disabled={isRowBusy || sitesLoading || connSettings.mode === 'remote'}
                       title={tooltip}
-                      className="w-full rounded-xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer disabled:cursor-wait text-left"
+                      className="w-full rounded-xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-[var(--md-text)] transition-colors cursor-pointer disabled:cursor-wait text-left"
                     >
                       <span className="inline-flex items-center gap-2 font-medium min-w-0">
                         <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
@@ -1363,7 +1363,7 @@ export const DashboardPage: React.FC = () => {
                       telemetryStore.setPendingProxyGroupFocus(g.name);
                       setPage('proxies');
                     }}
-                    className="rounded-2xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer min-w-0"
+                    className="rounded-2xl bg-[var(--md-surface-low)] hover:bg-[var(--md-surface-high)] px-3 py-2.5 flex items-center gap-2.5 text-left text-[var(--md-text)] transition-colors cursor-pointer min-w-0"
                   >
                     <span className="w-8 h-8 rounded-xl bg-[var(--md-surface)] flex items-center justify-center text-xs font-semibold text-[var(--md-text-muted)] shrink-0">
                       {extractGroupGlyph(g.name)}

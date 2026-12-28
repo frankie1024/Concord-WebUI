@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { ApiClient } from '../api/client';
+import { DemoApiClient, seedAndStartDemoTelemetry } from '../demo/mockApi';
 import type {
   AppUpdateState,
   AuthStatus,
@@ -44,6 +45,7 @@ interface AppContextValue {
   connSettings: ConnectionSettings;
   setConnSettings: (next: ConnectionSettings) => void;
   isStaticExternalUi: boolean;
+  isDemoMode: boolean;
   features: FeatureFlags;
   setFeature: <K extends keyof FeatureFlags>(key: K, value: FeatureFlags[K]) => void;
   latencyConfig: LatencyTestConfig;
@@ -69,6 +71,26 @@ interface AppContextValue {
 }
 
 const STATIC_UI_BUILD = import.meta.env.VITE_STATIC_UI === 'true';
+const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true';
+
+const VALID_DEMO_PAGES: NavPage[] = [
+  'dashboard',
+  'proxies',
+  'profiles',
+  'connections',
+  'rules',
+  'dns',
+  'logs',
+  'settings',
+];
+const VALID_DEMO_THEMES: ThemeMode[] = ['system', 'light', 'dark'];
+const VALID_DEMO_SEEDS: SeedColor[] = ['indigo', 'sky', 'teal', 'violet', 'rose', 'amber'];
+
+function readDemoQueryParam<T extends string>(key: string, allowed: readonly T[]): T | null {
+  if (!DEMO_MODE || typeof window === 'undefined') return null;
+  const val = new URLSearchParams(window.location.search).get(key);
+  return val && (allowed as readonly string[]).includes(val) ? (val as T) : null;
+}
 
 const STORAGE_KEYS = {
   theme: 'concord_web_theme',
@@ -124,6 +146,15 @@ function scrubSensitiveQueryParams(): void {
 }
 
 function buildInitialConnectionSettings(): ConnectionSettings {
+  if (DEMO_MODE) {
+    return {
+      mode: 'managed',
+      remoteUrl: 'http://127.0.0.1:9090',
+      remoteSecret: '',
+      webAuthToken: '',
+    };
+  }
+
   const saved = readStorage<Partial<ConnectionSettings>>(STORAGE_KEYS.conn, {});
   const params = new URLSearchParams(window.location.search);
   const queryHost = params.get('hostname') || params.get('host');
@@ -167,17 +198,21 @@ function buildInitialConnectionSettings(): ConnectionSettings {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [page, setPage] = useState<NavPage>('dashboard');
-  const [theme, setThemeState] = useState<ThemeMode>(() =>
-    readStorage<ThemeMode>(STORAGE_KEYS.theme, 'system')
+  const [page, setPage] = useState<NavPage>(
+    () => readDemoQueryParam('page', VALID_DEMO_PAGES) || 'dashboard'
   );
-  const [seedColor, setSeedColorState] = useState<SeedColor>(() =>
-    readStorage<SeedColor>(STORAGE_KEYS.seed, 'indigo')
+  const [theme, setThemeState] = useState<ThemeMode>(
+    () => readDemoQueryParam('theme', VALID_DEMO_THEMES) || readStorage<ThemeMode>(STORAGE_KEYS.theme, 'system')
+  );
+  const [seedColor, setSeedColorState] = useState<SeedColor>(
+    () => readDemoQueryParam('seed', VALID_DEMO_SEEDS) || readStorage<SeedColor>(STORAGE_KEYS.seed, 'indigo')
   );
   const [connSettings, setConnSettingsState] = useState<ConnectionSettings>(
     buildInitialConnectionSettings
   );
-  const [isStaticExternalUi, setIsStaticExternalUi] = useState<boolean>(STATIC_UI_BUILD);
+  const [isStaticExternalUi, setIsStaticExternalUi] = useState<boolean>(
+    DEMO_MODE ? false : STATIC_UI_BUILD
+  );
   const [features, setFeaturesState] = useState<FeatureFlags>(() => ({
     ...DEFAULT_FEATURES,
     ...readStorage<Partial<FeatureFlags>>(STORAGE_KEYS.features, {}),
@@ -190,7 +225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authChecked, setAuthChecked] = useState<boolean>(
-    () => STATIC_UI_BUILD || connSettings.mode !== 'managed'
+    () => DEMO_MODE || STATIC_UI_BUILD || connSettings.mode !== 'managed'
   );
   const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
   const [concordVersion, setConcordVersion] = useState<ConcordVersion | null>(null);
@@ -212,7 +247,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   telemetryStore.trackClosedConnections = features.closedConnections;
   telemetryStore.trackTrafficStats = features.trafficStats;
 
-  const api = useMemo(() => new ApiClient(connSettings), [connSettings]);
+  const api = useMemo(
+    () => (DEMO_MODE ? new DemoApiClient(connSettings) : new ApiClient(connSettings)),
+    [connSettings]
+  );
+
+  useEffect(() => {
+    if (!DEMO_MODE) return;
+    return seedAndStartDemoTelemetry(api as DemoApiClient);
+  }, [api]);
 
   // Scrub ?secret= / ?token= / ?web_token= from the address bar after initial state hydration
   // (in useEffect rather than the state initializer so React StrictMode double-renders stay safe)
@@ -245,7 +288,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Auto-detect pure static external-ui hosting (served directly by Concord's external-ui without control server)
   useEffect(() => {
-    if (STATIC_UI_BUILD || connSettings.mode !== 'managed') return;
+    if (DEMO_MODE || STATIC_UI_BUILD || connSettings.mode !== 'managed') return;
     let cancelled = false;
     (async () => {
       try {
@@ -567,7 +610,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [sendMuxSubscription]);
 
   useEffect(() => {
-    if (connSettings.mode !== 'managed' || authBlocked) {
+    if (DEMO_MODE || connSettings.mode !== 'managed' || authBlocked) {
       muxConnectedRef.current = false;
       setMuxFallbackActive(false);
       return;
@@ -730,7 +773,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // =========================================================================
   // DIRECT / REMOTE / FALLBACK WEBSOCKETS (Remote mode or legacy server)
   // =========================================================================
-  const useDirectWs = connSettings.mode === 'remote' || muxFallbackActive;
+  const useDirectWs = !DEMO_MODE && (connSettings.mode === 'remote' || muxFallbackActive);
 
   useEffect(() => {
     if (!useDirectWs) return;
@@ -899,6 +942,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       connSettings,
       setConnSettings,
       isStaticExternalUi,
+      isDemoMode: DEMO_MODE,
       features,
       setFeature,
       latencyConfig,

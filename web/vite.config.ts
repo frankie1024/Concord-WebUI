@@ -3,9 +3,17 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 const isStaticUi = process.env.VITE_STATIC_UI === 'true';
+const isDemoMode = process.env.VITE_DEMO_MODE === 'true';
+
+let outDir = 'dist';
+if (isDemoMode) {
+  outDir = 'dist-demo';
+} else if (isStaticUi) {
+  outDir = 'dist-static';
+}
 
 export default defineConfig({
-  base: isStaticUi ? './' : '/',
+  base: isStaticUi || isDemoMode ? './' : '/',
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
@@ -18,7 +26,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: isStaticUi ? 'dist-static' : 'dist',
+    outDir,
     emptyOutDir: true,
     target: 'es2022',
     cssCodeSplit: true,

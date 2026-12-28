@@ -1,0 +1,43 @@
+# Concord WebUI — NAS / Linux 透明网关与 Rust TUN 旁路由部署模板（host 网络）
+# 启动命令：docker compose -f docker-compose.gateway.yml up -d
+#
+# ==================== 宿主机前置准备 ====================
+# 1. 开启内核转发（持久化请写入 /etc/sysctl.d/99-concord-gateway.conf）：
+#      sudo sysctl -w net.ipv4.ip_forward=1
+#      sudo sysctl -w net.ipv6.conf.all.forwarding=1   # 如局域网启用 IPv6
+# 2. 确认宿主机存在 /dev/net/tun：
+#      ls -l /dev/net/tun
+#    群晖 DSM 若缺少 /dev/net/tun，可在计划任务添加开机触发脚本：
+#      insmod /lib/modules/tun.ko && mkdir -p /dev/net && mknod /dev/net/tun c 10 200
+# 3. 启动后打开 http://<宿主机IP>:5080，在「仪表盘」或「设置」中使用内置 Docker TUN
+#    权限检测器验证状态，确认通过后即可一键开启 Rust TUN 透明代理。
+services:
+  concord-webui:
+    image: frankie1024/concord-webui:latest
+    # 国内拉取更稳可改用 GHCR：
+    # image: ghcr.io/frankie1024/concord-webui:latest
+    container_name: concord-webui
+    restart: unless-stopped
+    # 留出优雅停机窗口，确保 Rust TUN 虚拟网卡与路由表正常释放
+    stop_grace_period: 15s
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ./data:/data
+      - ./config:/data/concord
+    environment:
+      - TZ=Asia/Shanghai
+      - WEB_PORT=5080
+      - CONCORD_CONTROLLER=127.0.0.1:9090
+      # - WEB_AUTH_TOKEN=your-web-access-token
+      # - CONCORD_SECRET=your-controller-secret
+      # - CONCORD_MEMORY_LIMIT=256MiB
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

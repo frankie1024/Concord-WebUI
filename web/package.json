@@ -7,6 +7,7 @@
     "dev": "vite --port 5173",
     "build": "tsc --noEmit && vite build && node scripts/precompress.mjs dist",
     "build:static": "node -e \"process.env.VITE_STATIC_UI='true'; import('node:child_process').then(m => m.execSync('npx vite build', { stdio: 'inherit', env: process.env }))\"",
+    "build:demo": "node -e \"process.env.VITE_DEMO_MODE='true'; import('node:child_process').then(m => m.execSync('npx vite build', { stdio: 'inherit', env: process.env }))\"",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },

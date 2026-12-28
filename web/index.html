@@ -7,6 +7,32 @@
     <meta name="description" content="Ultra-lightweight Material You WebUI for Concord (FlClash Rust proxy core) — Clash/mihomo compatible dashboard, subscriptions, overrides, DNS diagnostics & TUN control." />
     <title>Concord WebUI · FlClash Rust Core</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%233b5bdb'/%3E%3Cpath d='M32 14L48 24V40L32 50L16 40V24L32 14Z' fill='none' stroke='%23ffffff' stroke-width='4.5' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23dbe4ff'/%3E%3C/svg%3E" />
+    <script>
+      (() => {
+        try {
+          const validThemes = ['system', 'light', 'dark'];
+          const validSeeds = ['indigo', 'sky', 'teal', 'violet', 'rose', 'amber'];
+          const q = new URLSearchParams(location.search);
+          const qTheme = q.get('theme');
+          const qSeed = q.get('seed');
+          const storedTheme = JSON.parse(localStorage.getItem('concord_web_theme') || '"system"');
+          const storedSeed = JSON.parse(localStorage.getItem('concord_web_seed') || '"indigo"');
+          const theme = validThemes.includes(qTheme)
+            ? qTheme
+            : validThemes.includes(storedTheme)
+              ? storedTheme
+              : 'system';
+          const seed = validSeeds.includes(qSeed)
+            ? qSeed
+            : validSeeds.includes(storedSeed)
+              ? storedSeed
+              : 'indigo';
+          document.documentElement.setAttribute('data-seed', seed);
+          const isDark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+          if (isDark) document.documentElement.classList.add('dark');
+        } catch {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

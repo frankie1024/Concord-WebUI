@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* FlClash Material You (prism_ui inspired) 3-Layer Tonal Theme Tokens
    Layer 1 (--md-bg): Gently tinted canvas

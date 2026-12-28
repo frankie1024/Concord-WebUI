@@ -67,6 +67,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     concordConnected,
     connSettings,
     isStaticExternalUi,
+    isDemoMode,
     api,
     refreshCoreState,
     pushToast,
@@ -114,6 +115,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   const currentNav = visibleNavItems.find((n) => n.id === page) ?? visibleNavItems[0];
   const isRunning = connSettings.mode === 'managed' ? Boolean(coreStatus?.running) : concordConnected;
+  const hideDemoBadge = useMemo(
+    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('clean') === '1',
+    []
+  );
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-[var(--md-bg)] text-[var(--md-text)]">
@@ -267,6 +272,17 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   ? '未检测到内核二进制'
                   : '等待内核连接'}
             </span>
+            {isDemoMode && !hideDemoBadge && (
+              <a
+                href="https://github.com/frankie1024/Concord-WebUI"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] hover:opacity-90 transition-opacity"
+                title="交互式模拟数据演示，查看 GitHub 仓库"
+              >
+                在线演示 · Mock
+              </a>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

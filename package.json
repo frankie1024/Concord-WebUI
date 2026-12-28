@@ -33,6 +33,7 @@
     "test:go": "cd backend && go test -v ./...",
     "build:web": "npm --prefix web run build",
     "build:static-ui": "npm --prefix web run build:static",
+    "build:demo": "npm --prefix web run build:demo",
     "build": "npm run build:web && npm run build:static-ui && npm run build:go",
     "start": "backend/bin/concord-webui",
     "typecheck": "npm --prefix web run typecheck"

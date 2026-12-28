@@ -93,6 +93,7 @@ export const ProxiesPage: React.FC = () => {
     concordConfig,
     features,
     latencyConfig,
+    isDemoMode,
     updateConcordConfig,
     pushToast,
   } = useApp();
@@ -101,7 +102,10 @@ export const ProxiesPage: React.FC = () => {
   const proxiesMap = pageCache.proxiesMap;
   const providers = pageCache.proxyProviders;
   const isDesktop = useIsDesktop();
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
+    (): Record<string, boolean> =>
+      isDemoMode ? { '🚀 节点选择': true, '🤖 AI 专线': true } : {}
+  );
 
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);

@@ -1,34 +1,43 @@
-# 极简 Alpine 单容器：内置 Concord musl Rust 内核 (/usr/local/bin/concord) + Go 控制面 + FlClash WebUI
-# 容器启动后会自动拉起 Concord 内核，并在宿主机网络开放以下端口：
-#   - 5080 : FlClash 风格 WebUI 面板 (http://<宿主机IP>:5080，内置 /api/concord 代理)
-#   - 7890 : Concord 混合代理端口 HTTP/SOCKS5 (以 config.yaml 中 mixed-port 为准)
-#   - 9090 : Concord external-controller REST API（默认仅监听 127.0.0.1，防止绕过 WebUI 鉴权）
+# Concord WebUI — 轻量 Alpine 单容器标准部署模板（Bridge 模式，适合大多数宿主机直接启动）
+# 内置 Concord Rust 内核 (linux-musl) + Go 控制面 (约 10MB RSS) + FlClash Material You WebUI
+#
+# 启动命令：docker compose up -d
+# 访问面板：http://<宿主机或NAS_IP>:5080
+# 代理端口：http/socks5://<宿主机或NAS_IP>:7890 (mixed-port)
+#
+# 如需作为 NAS / Linux 局域网透明网关 / 旁路由（host 网络 + Rust TUN），
+# 请直接使用：docker compose -f docker-compose.gateway.yml up -d
 services:
   concord-webui:
-    # Docker Hub 官方镜像（也可切换为下方 GHCR 镜像）
+    # Docker Hub 与 GHCR 双源同步（国内网络拉取更稳可改用 ghcr.io）
     image: frankie1024/concord-webui:latest
     # image: ghcr.io/frankie1024/concord-webui:latest
-    # 如需本地自行构建，可取消注释 build 并注释上面的 image
+    # 如需本地源码构建，取消注释 build 并注释上面的 image
     # build: .
     container_name: concord-webui
     restart: unless-stopped
-    network_mode: host  # 直接使用宿主机网络，原生支持 IPv6
+    stop_grace_period: 15s
+    ports:
+      - "5080:5080" # FlClash Material You WebUI 面板（内置 /api/concord 反代）
+      - "7890:7890" # Concord 混合代理端口 HTTP + SOCKS5（以 config.yaml 中 mixed-port 为准）
+    volumes:
+      - ./data:/data            # 持久化订阅、覆写、设置与面板热更新产物
+      - ./config:/data/concord  # 持久化 Concord 配置目录（可直接放入已有 config.yaml 迁移）
     environment:
       - TZ=Asia/Shanghai
-      - WEB_PORT=5080                      # WebUI 访问端口
-      - CONCORD_CONTROLLER=127.0.0.1:9090  # 默认仅本机回环监听；如需外部面板直连 9090，改为 0.0.0.0:9090 并务必设置 CONCORD_SECRET
-      - CONCORD_SECRET=                    # 可选：为 Concord external-controller 设置密钥
-      - WEB_AUTH_TOKEN=                    # 可选：为 WebUI 与管理接口设置访问令牌（公网/多人局域网强烈建议设置）
-      - AUTO_START=true                    # 容器启动时自动启动 Concord Rust 内核
-      # - DISABLE_CORE_UPDATER=true        # 可选：高安全部署下禁用面板内内核在线更新
-      # - DISABLE_APP_UPDATER=true         # 可选：高安全部署下禁用面板内 WebUI 在线热更新
-      # - BLOCK_PRIVATE_SUBSCRIPTIONS=true # 可选：禁止订阅链接访问局域网/回环 IP（本地 Sub-Store 用户请勿开启）
-      # - CONCORD_MEMORY_LIMIT=256MiB      # 可选：手动设置 Concord 内存上限（仅 <=512MiB 低配容器会自动启用）
-    volumes:
-      - ./data:/data                    # 持久化订阅列表、配置与运行数据
-      - ./config:/data/concord          # 复用本地 ./config 目录（内含 config.yaml）
-    # 如需开启 Concord 的 Rust TUN 模式，取消下面 4 行注释：
-    # cap_add:
-    #   - NET_ADMIN
-    # devices:
-    #   - /dev/net/tun:/dev/net/tun
+      # 以下均为可选参数，常规部署无需填写（网页账密登录可直接在「设置 → 连接与安全」开启）：
+      # - WEB_PORT=5080
+      # - WEB_AUTH_TOKEN=your-web-access-token
+      # - CONCORD_CONTROLLER=127.0.0.1:9090
+      # - CONCORD_SECRET=your-controller-secret
+      # - BLOCK_PRIVATE_SUBSCRIPTIONS=true  # 公网部署建议开启；使用本地 Sub-Store 请保持默认 false
+      # - CONCORD_MEMORY_LIMIT=256MiB       # 低配容器 (<=512MiB) 会自动启用防 OOM 保护，无需手动设置
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # 可选：面板已内置 WebUI + Concord 内核双线热更新（设置 → 常规与更新）；
+    # 如仍希望配合 Watchtower 重建完整镜像，取消下方注释：
+    # labels:
+    #   - com.centurylinklabs.watchtower.enable=true
